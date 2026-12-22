@@ -4508,6 +4508,7 @@ function memoLinkChips(links, onOpen, max) {
       },
     });
     chip.textContent = (inbound ? '⤺ ' : '🔗 ') + (l.emoji ? l.emoji + ' ' : '') + linkTitle(l.title);
+    chip.setAttribute('data-link-memo', String(l.memo_id));
     chip.addEventListener('click', (e) => { e.stopPropagation(); if (onOpen) onOpen(l.memo_id); });
     row.appendChild(chip);
   });
@@ -4843,9 +4844,69 @@ function memoLinksSection(cfg) {
    cfg = { load(memoId) → {
      memo, crumb:[{emoji,color,name}], createdLine, updatedLine, canEdit, prio, dueLabel,
      locLabel, links, images, subtasks, contentNode  // Node déjà sanitizé PAR LA PAGE
-   } | null, onEdit(memo), onOpenPhoto(images, index), title? } */
+   } | null, onEdit(memo), onOpenPhoto(images, index), title?,
+   onCrumb?(folderId)   // [CONFORT-LECTURE] fil d'Ariane cliquable (owner) — absent : fil inerte
+   onReveal?(memo)      // [CONFORT-LECTURE] bouton viseur « Retrouver dans l'arbre » (owner) }
+
+   [CONFORT-LECTURE] Barre du haut `.mv-bar` : Retrouver · A- / A+ · largeur · Modifier · Agrandir ·
+   Fermer. Agrandir = classe `mv-full` + transition CSS (invariant 8 : jamais de GSAP sur le
+   <dialog>) ; en plein écran le pied disparaît, la barre réduite suffit. Échap : plein écran →
+   normal, puis fermeture (comportement natif du dialog). Largeur (`mvWidth` : narrow ~70 car.,
+   medium, wide) et taille du texte (`mvFont`, en rem — indépendante du zoom) mémorisées par
+   appareil, comme les autres préférences d'interface. Mode lecture : au défilement vers le bas,
+   la barre et les métadonnées s'effacent (`mv-quiet`) ; elles reviennent au survol du haut, en
+   remontant, ou en haut du texte. Téléphone : la fiche est déjà plein écran — ni Agrandir ni
+   largeur, seulement la taille du texte et le mode lecture. Double-clic dans le texte = éditer. */
+const MV_FONTS = [0.86, 0.98, 1.1, 1.24, 1.4, 1.6];   // rem ; 0.98 = typo d'origine de la fiche
+const MV_WIDTHS = [['narrow', 'Étroit', 'Largeur de lecture étroite (~70 caractères)'],
+  ['medium', 'Moyen', 'Largeur de lecture moyenne'], ['wide', 'Large', 'Toute la largeur de la fenêtre']];
+function mvPrefFont() {
+  const v = parseFloat(localStorage.getItem('mvFont') || '');
+  return MV_FONTS.includes(v) ? v : 0.98;
+}
+function mvPrefWidth() {
+  const v = localStorage.getItem('mvWidth');
+  return MV_WIDTHS.some(w => w[0] === v) ? v : 'medium';
+}
+function _mvStyle() {
+  if (document.getElementById('mv-confort-style')) return;
+  const st = document.createElement('style'); st.id = 'mv-confort-style';
+  // ⚠ Jinja : jamais une accolade ouvrante suivie d'un dièse dans ces chaînes (commentaire Jinja).
+  st.textContent =
+    '#memo-view-dialog{transition:width .22s ease,max-width .22s ease,height .22s ease,max-height .22s ease,border-radius .22s ease}'
+    + '#memo-view-dialog.mv-full{width:100vw !important;max-width:100vw !important;height:100dvh !important;'
+    + 'max-height:100dvh !important;margin:0 !important;inset:0 !important;border-radius:0 !important;border:none !important}'
+    + '#memo-view-dialog .mv-bar{display:flex;align-items:center;gap:0.35rem;flex:0 0 auto;padding:0.45rem 0.9rem;'
+    + 'border-bottom:1px solid var(--border);background:var(--panel);transition:opacity .25s ease}'
+    + '#memo-view-dialog .mv-bar .mv-gap{flex:1 1 auto}'
+    + '#memo-view-dialog .mv-bar button{display:inline-flex;align-items:center;justify-content:center;gap:0.3rem;'
+    + 'min-height:30px;height:30px;padding:0 0.55rem;font-size:0.78rem}'
+    + '#memo-view-dialog .mv-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}'
+    + '#memo-view-dialog .mv-seg button{border:none;border-radius:0;background:transparent;color:var(--muted)}'
+    + '#memo-view-dialog .mv-seg button + button{border-left:1px solid var(--border)}'
+    + '#memo-view-dialog .mv-seg button[aria-pressed="true"]{background:var(--panel-2);color:var(--text);box-shadow:inset 0 1px 3px rgba(0,0,0,0.18)}'
+    + '#memo-view-dialog .mv-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;max-height:430px;padding:1.1rem 1.35rem}'
+    + '#memo-view-dialog.mv-full .mv-scroll{max-height:none;padding:1.6rem 2rem 3rem}'
+    + '#memo-view-dialog .mv-col{margin:0 auto;font-size:var(--mv-font,0.98rem)}'
+    + '#memo-view-dialog .mv-col[data-w="narrow"]{max-width:70ch}'
+    + '#memo-view-dialog .mv-col[data-w="medium"]{max-width:95ch}'
+    + '#memo-view-dialog .mv-col[data-w="wide"]{max-width:none}'
+    + '#memo-view-dialog .mv-body{font-size:1em;line-height:1.75}'
+    + '#memo-view-dialog .mv-meta{transition:opacity .25s ease}'
+    + '#memo-view-dialog.mv-quiet .mv-bar,#memo-view-dialog.mv-quiet .mv-meta{opacity:0;pointer-events:none}'
+    + '#memo-view-dialog.mv-full .mv-foot{display:none !important}'
+    + '#memo-view-dialog .mv-crumb-node{display:inline-flex;align-items:center;gap:0.25rem;max-width:14rem;overflow:hidden;'
+    + 'text-overflow:ellipsis;white-space:nowrap;background:none;border:none;padding:0;margin:0;min-height:0;height:auto;'
+    + 'font:inherit;color:inherit}'
+    + '#memo-view-dialog button.mv-crumb-node{cursor:pointer;border-radius:4px}'
+    + '#memo-view-dialog button.mv-crumb-node:hover{color:var(--accent);text-decoration:underline}'
+    + '@media (max-width:900px),(pointer:coarse){' + '#memo-view-dialog .mv-full-btn,#memo-view-dialog .mv-seg-w{display:none !important}}'
+    + '@media (prefers-reduced-motion:reduce){' + '#memo-view-dialog,#memo-view-dialog .mv-bar,#memo-view-dialog .mv-meta{transition:none}}';
+  document.head.appendChild(st);
+}
 let _mvDialog = null;
 function openMemoView(cfg, memoId) {
+  _mvStyle();
   if (!_mvDialog) {
     _mvDialog = el('dialog', { class: 'dlg-wide', attrs: { id: 'memo-view-dialog' } });
     // [MEMO-VIEW correctif] Habillage porté par le composant lui-même (styles INLINE : ils
@@ -4857,13 +4918,40 @@ function openMemoView(cfg, memoId) {
       + 'background:var(--panel);color:var(--text);border:1px solid var(--border);'
       + 'border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,0.45)';
     document.body.appendChild(_mvDialog);
+    // [CONFORT-LECTURE] Échap en plein écran = revenir à la taille normale (la 2e Échap ferme :
+    // comportement natif). Écouteurs posés UNE fois : le dialog est réutilisé d'une fiche à l'autre.
+    _mvDialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && _mvDialog.classList.contains('mv-full')) {
+        e.preventDefault(); e.stopPropagation(); _mvSetFull(_mvDialog, false);
+      }
+    });
+    _mvDialog.addEventListener('close', () => { _mvDialog.classList.remove('mv-full', 'mv-quiet'); });
+    // mode lecture : survoler le haut de la fiche fait revenir la barre et les métadonnées
+    _mvDialog.addEventListener('mousemove', (e) => {
+      if (!_mvDialog.classList.contains('mv-quiet')) return;
+      if (e.clientY - _mvDialog.getBoundingClientRect().top < 64) _mvDialog.classList.remove('mv-quiet');
+    });
   }
   const dlg = _mvDialog;
   const draw = (id) => {
     const d = cfg.load(id);
     if (!d) return;                       // hors scope → on ne navigue pas (chip inerte côté rendu)
     dlg.innerHTML = '';
-    const scroll = el('div', { attrs: { style: 'flex:1 1 auto;min-height:0;overflow-y:auto;max-height:430px;padding:1.1rem 1.35rem' } });
+    dlg.classList.remove('mv-quiet');
+    const canWrite = !!(d.canEdit && cfg.onEdit);
+    const goEdit = () => { const m = d.memo; dlg.close(); setTimeout(() => cfg.onEdit(m), 60); };
+    dlg.appendChild(_mvBar(dlg, d, cfg, canWrite, goEdit));
+    const scroll = el('div', { class: 'mv-scroll' });
+    const col = el('div', { class: 'mv-col', attrs: { 'data-w': mvPrefWidth() } });
+    col.style.setProperty('--mv-font', mvPrefFont() + 'rem');
+    // mode lecture : vers le bas → la barre s'efface ; vers le haut ou en haut du texte → elle revient
+    let lastTop = 0;
+    scroll.addEventListener('scroll', () => {
+      const t = scroll.scrollTop;
+      if (t > 60 && t > lastTop) dlg.classList.add('mv-quiet');
+      else if (t < lastTop - 4 || t < 40) dlg.classList.remove('mv-quiet');
+      lastTop = t;
+    }, { passive: true });
     // — [CARD-COVER] bandeau de couverture : 1re photo du mémo, pleine largeur, AU-DESSUS du
     //   fil d'Ariane et du titre. Voile bas léger pour asseoir ce qui suit ; clic = visionneuse
     //   (même appel que la section 📷 plus bas). Mémo sans photo → fiche strictement inchangée.
@@ -4885,7 +4973,13 @@ function openMemoView(cfg, memoId) {
     if (!path.length) crumb.appendChild(el('span', { text: '📥 Inbox' }));
     path.forEach((p, i) => {
       if (i) crumb.appendChild(el('span', { text: '›', attrs: { style: 'color:var(--muted)' } }));
-      const node = el('span', { attrs: { style: 'display:inline-flex;align-items:center;gap:0.25rem;max-width:14rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' } });
+      // [CONFORT-LECTURE] segment cliquable si la page le permet (owner : ouvre ce dossier)
+      const live = typeof cfg.onCrumb === 'function' && p.id != null;
+      const node = el(live ? 'button' : 'span', { class: 'mv-crumb-node' });
+      if (live) {
+        node.type = 'button'; node.title = 'Ouvrir le dossier « ' + p.name + ' »';
+        node.addEventListener('click', () => { dlg.close(); cfg.onCrumb(p.id); });
+      }
       if (p.emoji) node.appendChild(el('span', { text: p.emoji }));
       else if (p.color) node.appendChild(el('span', { attrs: { style: 'width:0.5rem;height:0.5rem;border-radius:50%;background:' + p.color } }));
       node.appendChild(el('span', { text: p.name }));
@@ -4893,7 +4987,7 @@ function openMemoView(cfg, memoId) {
     });
     ctx.appendChild(crumb);
     const metas = [d.createdLine, d.updatedLine].filter(Boolean);
-    if (metas.length) ctx.appendChild(el('div', { text: metas.join(' · '), attrs: { style: 'font-size:0.76rem;color:var(--muted)' } }));
+    if (metas.length) ctx.appendChild(el('div', { class: 'mv-meta', text: metas.join(' · '), attrs: { style: 'font-size:0.76rem;color:var(--muted)' } }));
     scroll.appendChild(ctx);
     // — grand titre —
     const h = el('div', { attrs: { style: 'display:flex;align-items:baseline;gap:0.5rem;flex-wrap:wrap;margin:0 0 0.5rem' } });
@@ -4910,9 +5004,17 @@ function openMemoView(cfg, memoId) {
     if (badges.children.length) scroll.appendChild(badges);
     // — contenu riche, typo généreuse (le HTML est sanitizé PAR LA PAGE) —
     if (d.contentNode) {
-      const body = el('div', { class: 'task-content', attrs: { style: 'font-size:0.98rem;line-height:1.75' } });
+      const body = el('div', { class: 'task-content mv-body' });
       body.appendChild(d.contentNode);
       scroll.appendChild(body);
+      // [CONFORT-LECTURE] écrire est un geste : double-clic dans le texte = éditer (pas sur une case)
+      if (canWrite) {
+        body.title = 'Double-cliquer pour modifier';
+        body.addEventListener('dblclick', (e) => {
+          if (e.target.closest && e.target.closest('li[data-list], a, button, img')) return;
+          goEdit();
+        });
+      }
       /* [MEMO-VIEW correctif 2] La checklist du CONTENU (liste à cocher Quill — le cas d'usage
          n°1 : « Courses de la semaine ») devient cochable DANS la fiche, même mécanique que les
          cards : bascule OPTIMISTE de l'item puis `cfg.onToggleCheck(memo, index)` → le chemin
@@ -5025,9 +5127,12 @@ function openMemoView(cfg, memoId) {
       sec.appendChild(list);
       scroll.appendChild(sec);
     }
+    // [CONFORT-LECTURE] tout le contenu vit dans la colonne de lecture (largeur + taille du texte)
+    while (scroll.firstChild) col.appendChild(scroll.firstChild);
+    scroll.appendChild(col);
     dlg.appendChild(scroll);
     // — pied Luciole : Fermer (neutre) à gauche, ✎ Modifier (primaire) si le lecteur peut éditer —
-    const actions = el('div', { class: 'actions', attrs: { style: 'display:flex;gap:0.5rem;flex:0 0 auto;padding:0.7rem 1.35rem;border-top:1px solid var(--border);background:var(--panel)' } });
+    const actions = el('div', { class: 'actions mv-foot', attrs: { style: 'display:flex;gap:0.5rem;flex:0 0 auto;padding:0.7rem 1.35rem;border-top:1px solid var(--border);background:var(--panel)' } });
     const close = el('button', { text: 'Fermer', attrs: { type: 'button', style: 'margin-right:auto' } });
     close.addEventListener('click', () => dlg.close());
     actions.appendChild(close);
@@ -5058,7 +5163,7 @@ function openMemoView(cfg, memoId) {
       const edit = el('button', { attrs: { type: 'button', style: 'display:inline-flex;align-items:center;gap:0.35rem' } });
       edit.appendChild(hdrIconAt('pencil', 15));
       edit.appendChild(el('span', { text: 'Modifier' }));
-      edit.addEventListener('click', () => { const m = d.memo; dlg.close(); setTimeout(() => cfg.onEdit(m), 60); });
+      edit.addEventListener('click', goEdit);
       actions.appendChild(edit);
       lucioleize(edit, 'luc-primary');
     }
@@ -5066,6 +5171,73 @@ function openMemoView(cfg, memoId) {
   };
   draw(memoId);
   if (!dlg.open) dlg.showModal();
+}
+
+/* [CONFORT-LECTURE] Plein écran de la fiche : CLASSE + transition CSS, rien d'autre (invariant 8). */
+function _mvSetFull(dlg, on) {
+  dlg.classList.toggle('mv-full', !!on);
+  const b = dlg.querySelector('.mv-full-btn');
+  if (b) {
+    const old = b.querySelector('svg');   // bouton Luciole : on change l'icône, pas sa structure
+    if (old) old.replaceWith(hdrIconAt(on ? 'minimize' : 'maximize', 15));
+    b.title = on ? 'Réduire (Échap)' : 'Agrandir la fiche en plein écran';
+    b.setAttribute('aria-label', on ? 'Réduire' : 'Agrandir');
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+/* Barre du haut de la fiche (Luciole neutre ; l'état d'une bascule se dit par la matière). */
+function _mvBar(dlg, d, cfg, canWrite, goEdit) {
+  const bar = el('div', { class: 'mv-bar' });
+  const iconBtn = (cls, icon, title, onClick, label) => {
+    const b = el('button', { class: cls, attrs: { type: 'button', title: title, 'aria-label': title } });
+    b.appendChild(hdrIconAt(icon, 15));
+    if (label) b.appendChild(el('span', { text: label }));
+    b.addEventListener('click', onClick);
+    return lucioleize(b, 'luc-neutral');
+  };
+  if (typeof cfg.onReveal === 'function' && d.memo && d.memo.project_id) {
+    bar.appendChild(iconBtn('mv-reveal', 'focus-2', 'Retrouver dans l’arbre', () => cfg.onReveal(d.memo), 'Retrouver'));
+  }
+  bar.appendChild(el('span', { class: 'mv-gap' }));
+  // taille du texte
+  const col = () => dlg.querySelector('.mv-col');
+  const setFont = (dir) => {
+    const i = MV_FONTS.indexOf(mvPrefFont());
+    const v = MV_FONTS[Math.max(0, Math.min(MV_FONTS.length - 1, i + dir))];
+    try { localStorage.setItem('mvFont', String(v)); } catch (_) {}
+    const c = col(); if (c) c.style.setProperty('--mv-font', v + 'rem');
+  };
+  const fontSeg = el('div', { class: 'mv-seg', attrs: { role: 'group', 'aria-label': 'Taille du texte' } });
+  [['mv-font-down', 'A-', 'Texte plus petit', -1], ['mv-font-up', 'A+', 'Texte plus grand', 1]].forEach(([cls, txt, t, dir]) => {
+    const b = el('button', { class: cls, text: txt, attrs: { type: 'button', title: t, 'aria-label': t } });
+    b.addEventListener('click', () => setFont(dir));
+    fontSeg.appendChild(b);
+  });
+  bar.appendChild(fontSeg);
+  // largeur de lecture
+  const wSeg = el('div', { class: 'mv-seg mv-seg-w', attrs: { role: 'group', 'aria-label': 'Largeur de lecture' } });
+  const paintW = () => wSeg.querySelectorAll('.mv-width').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.w === mvPrefWidth())));
+  MV_WIDTHS.forEach(([key, label, t]) => {
+    const b = el('button', { class: 'mv-width', text: label, attrs: { type: 'button', title: t, 'data-w': key } });
+    b.addEventListener('click', () => {
+      try { localStorage.setItem('mvWidth', key); } catch (_) {}
+      const c = col(); if (c) c.setAttribute('data-w', key);
+      paintW();
+    });
+    wSeg.appendChild(b);
+  });
+  paintW();
+  bar.appendChild(wSeg);
+  if (canWrite) bar.appendChild(iconBtn('mv-edit', 'pencil', 'Modifier (ou double-clic dans le texte)', goEdit));
+  const full = iconBtn('mv-full-btn', 'maximize', 'Agrandir la fiche en plein écran',
+    () => _mvSetFull(dlg, !dlg.classList.contains('mv-full')));
+  bar.appendChild(full);
+  const close = iconBtn('mv-close', 'x', 'Fermer', () => dlg.close());
+  close.autofocus = true;   // le focus d'ouverture va sur ✕ (comme avant sur « Fermer »), pas sur Retrouver
+  bar.appendChild(close);
+  setTimeout(() => _mvSetFull(dlg, dlg.classList.contains('mv-full')), 0);   // libellé juste si on navigue en plein écran
+  return bar;
 }
 
 function memoPictosRow(cfg) {
@@ -7563,6 +7735,12 @@ const HDR_ICONS = {
   eye: ['M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0', 'M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6'],
   // [HUB-CHROME] passage des pop-ins (Photos / Fichiers) aux icônes TRAIT monochromes.
   maximize: ['M4 8v-2a2 2 0 0 1 2 -2h2', 'M4 16v2a2 2 0 0 0 2 2h2', 'M16 4h2a2 2 0 0 1 2 2v2', 'M16 20h2a2 2 0 0 0 2 -2v-2'],
+  // [CONFORT-LECTURE] réduire (sortir du plein écran), viseur « Retrouver dans l'arbre »,
+  // cadenas fermé / ouvert du suivi de l'arbre — Tabler outline, `currentColor`.
+  minimize: ['M15 19v-2a2 2 0 0 1 2 -2h2', 'M15 5v2a2 2 0 0 0 2 2h2', 'M5 15h2a2 2 0 0 1 2 2v2', 'M5 9h2a2 2 0 0 0 2 -2v-2'],
+  'focus-2': ['M12 12m-.5 0a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0', 'M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0', 'M12 3l0 2', 'M3 12l2 0', 'M12 19l0 2', 'M19 12l2 0'],
+  lock: ['M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z', 'M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0', 'M8 11v-4a4 4 0 1 1 8 0v4'],
+  'lock-open': ['M5 11m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2z', 'M12 16m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0', 'M8 11v-5a4 4 0 0 1 8 0'],
   // [FX-CONVERTER V2] presse-papier (copie du résultat) et signet (« Garder » dans l'historique) —
   // Tabler outline, `currentColor`, additifs : ils remplacent les derniers emojis du convertisseur.
   clipboard: ['M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2', 'M9 3m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z'],

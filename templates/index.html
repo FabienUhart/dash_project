@@ -1292,6 +1292,13 @@ a.og:hover { border-color: var(--accent); }
   font-size: 0.8rem; color: var(--muted);
 }
 .task-foot .foot-proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* [CONFORT-LECTURE D] étiquette-lien : même survol que les liens Luciole (accent + souligné),
+   aucune boîte ajoutée — la mise en page de la carte ne bouge pas. */
+.task-foot .foot-proj.foot-proj-link { cursor: pointer; border-radius: 4px; }
+.task-foot .foot-proj.foot-proj-link:hover,
+.task-foot .foot-proj.foot-proj-link:focus-visible { color: var(--accent); }
+.task-foot .foot-proj.foot-proj-link:hover span,
+.task-foot .foot-proj.foot-proj-link:focus-visible span { text-decoration: underline; }
 .task .task-actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
 .task .task-actions button {
   min-width: 44px; min-height: 36px; padding: 0.2rem 0.55rem;
@@ -1901,6 +1908,29 @@ dialog .actions {
 /* [MEMO-CARD-CLICK] flash de surbrillance ~1 s après auto-scroll (anneau accent qui s'estompe). */
 @keyframes memoFlash { 0% { box-shadow: 0 0 0 2px var(--accent); background: var(--panel-2); } 100% { box-shadow: 0 0 0 2px transparent; } }
 .task.memo-flash { animation: memoFlash 1s ease-out; }
+/* [CONFORT-LECTURE] revealInTree : surlignage BREF du dossier retrouvé dans l'arbre (fondu
+   discret, pas permanent — la classe est retirée après ~1,8 s). Tokens seulement (invariant 9). */
+@keyframes treeReveal { 0% { box-shadow: inset 0 0 0 2px var(--accent); background: var(--panel-2); }
+                        70% { box-shadow: inset 0 0 0 2px var(--accent); }
+                        100% { box-shadow: inset 0 0 0 0 transparent; } }
+nav#sidebar .cat-item.tree-reveal { animation: treeReveal 1.7s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  nav#sidebar .cat-item.tree-reveal { animation: none; box-shadow: inset 0 0 0 2px var(--accent); }
+}
+/* cadenas du suivi, au gabarit du ⇅ voisin ; verrouillé = matière en creux (Luciole), pas d'aplat */
+nav#sidebar .sb-follow { flex-shrink: 0; min-height: 0; width: 1.4rem; height: 1.4rem; padding: 0;
+  border: none; background: none; color: var(--muted); cursor: pointer; border-radius: 5px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; }
+nav#sidebar .sb-follow:hover { color: var(--text); background: var(--bg-elev); }
+nav#sidebar .sb-follow[aria-pressed="true"] { background: var(--panel-2); color: var(--text);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.18); }
+/* fil d'Ariane sous le titre du dossier (même gabarit que celui de la fiche d'édition) */
+#board-crumb { margin: -0.35rem 0 0.7rem; color: var(--muted); }
+#board-crumb button.me-crumb-node { background: none; border: none; padding: 0; margin: 0; min-height: 0; height: auto;
+  font: inherit; color: var(--text); cursor: pointer; border-radius: 4px; }
+#board-crumb button.me-crumb-node:hover { color: var(--accent); text-decoration: underline; }
+#board-crumb .me-crumb-node[aria-current] { color: var(--muted); }
+@media (max-width: 900px) { .hdr-btn[data-act="reveal"] { display: none; } }
 @media (prefers-reduced-motion: reduce) { .task.memo-flash { animation-duration: 0.01s; box-shadow: 0 0 0 2px var(--accent); } }
 .me-crumb .me-sep { color: var(--muted); }
 .me-crumb .me-crumb-node { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3492,6 +3522,17 @@ function renderAll() {
   // revient à la vue d'où l'on venait (l'ENTRÉE, elle, n'a lieu qu'en tapant : refreshSearch).
   if (state.view === 'search' && !searchAllActive()) leaveSearchView();
   renderSidebar();
+  // [CONFORT-LECTURE] un dossier vient d'être ouvert (liste, carte, recherche, favori, fil…) :
+  // l'arbre le montre. Une seule fois par ouverture — les re-rendus (poll) ne bougent rien.
+  if (state.view === 'memos' && typeof state.memoProject === 'number') {
+    if (state.memoProject !== _treeLastFollowed) {
+      _treeLastFollowed = state.memoProject;
+      if (!_treeFromSidebar) followTree(state.memoProject);
+    }
+  } else {
+    _treeLastFollowed = null;
+  }
+  _treeFromSidebar = false;
   const v = state.view;
   document.getElementById('links').style.display = v === 'links' ? '' : 'none';
   document.getElementById('memo-board').hidden = v !== 'memos';
@@ -3711,6 +3752,63 @@ function markGuestHomeRoot(item) {
   [...item.children].forEach(c => { c.style.opacity = '0.85'; });
 }
 function toggleSbProj(id) { localStorage.setItem('sbProjOpen:' + id, sbProjOpen(id) ? '0' : '1'); }
+
+/* ===== [CONFORT-LECTURE] Retrouver dans l'arbre (« suivre le fichier actif » d'un IDE) =====
+   UNE fonction partagée par le suivi automatique, le bouton viseur du dossier et celui de la
+   fiche : déplie la branche (clés `sbProjOpen:<id>` — les mêmes que le panneau mobile), fait
+   défiler la sidebar EN DOUCEUR seulement si le dossier est hors de vue, et le surligne un instant.
+   Calculée sur l'arbre déjà chargé (`state.projects`) : aucun appel serveur. Téléphone : l'arbre
+   est caché, rien à faire (le fil d'Ariane suffit). Le cadenas de l'en-tête « 📂 Dossiers »
+   (`treeFollow` = '0') coupe le suivi AUTOMATIQUE ; le bouton viseur marche toujours. */
+let _treeReveal = { id: null, until: 0, timer: null };
+let _treeLastFollowed = null;   // dernier dossier suivi : un re-rendu (poll) ne re-déclenche rien
+let _treeFromSidebar = false;   // clic DANS l'arbre : il est déjà sous les yeux, pas de suivi
+function treeFollowOn() { return localStorage.getItem('treeFollow') !== '0'; }
+function revealInTree(folderId) {
+  if (typeof folderId !== 'number' || !(state.projects || []).some(p => p.id === folderId)) return false;
+  if (window.matchMedia('(max-width: 900px)').matches) return false;
+  const nav = document.getElementById('sidebar');
+  if (!nav || nav.classList.contains('sb-hidden')) return false;
+  let changed = false;
+  projectAncestorIds(folderId).slice(1).forEach(id => {
+    if (!sbProjOpen(id)) { try { localStorage.setItem('sbProjOpen:' + id, '1'); } catch (_) {} changed = true; }
+  });
+  ['Projets', 'dossiers'].forEach(n => {
+    if (!sbSectionOpen(n)) { try { localStorage.setItem('sbSection:' + n, '1'); } catch (_) {} changed = true; }
+  });
+  clearTimeout(_treeReveal.timer);
+  _treeReveal = { id: folderId, until: Date.now() + 1800, timer: null };
+  if (changed) renderSidebar();
+  const item = nav.querySelector('.cat-item[data-proj-id="' + folderId + '"]');
+  if (!item) return false;
+  item.classList.add('tree-reveal');
+  const nr = nav.getBoundingClientRect(), r = item.getBoundingClientRect();
+  if (r.top < nr.top || r.bottom > nr.bottom) {   // déjà visible : on ne fait pas défiler pour rien
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    nav.scrollTo({ top: Math.max(0, nav.scrollTop + (r.top - nr.top) - (nr.height - r.height) / 2),
+      behavior: reduce ? 'auto' : 'smooth' });
+  }
+  _treeReveal.timer = setTimeout(() => {
+    _treeReveal.id = null;
+    nav.querySelectorAll('.cat-item.tree-reveal').forEach(x => x.classList.remove('tree-reveal'));
+  }, 1800);
+  return true;
+}
+function followTree(folderId) { if (treeFollowOn()) revealInTree(folderId); }
+// Ouvrir un mémo EN LECTURE (lecture par défaut) : le dossier suit dans l'arbre, puis la fiche.
+function openMemoRead(m) {
+  if (!m) return;
+  followTree(m.project_id);
+  openMemoView(memoViewCfg(), m.id);
+}
+// Ouvrir un dossier depuis un fil d'Ariane (board ou fiche).
+function openFolderBoard(id) { state.view = 'memos'; state.memoProject = id; renderAll(); }
+// [CONFORT-LECTURE D] étiquette du dossier sur une carte : ouvrir (en quittant la recherche si
+// on y est, même geste que la ligne PROJETS des résultats) puis révéler dans l'arbre.
+function openCardFolder(id) {
+  if (state.view === 'search' || state.search) openFolderFromSearch(id); else openFolderBoard(id);
+  revealInTree(id);
+}
 
 /* ===== [MOBILE-NAV] Panneau « Dossiers » (mobile) =====
    Un seul état d'arbre, deux rendus : le panneau appelle les MÊMES `sbProjOpen`/`toggleSbProj`
@@ -4041,7 +4139,8 @@ function renderSidebar() {
       class: 'cat-item sub' + (state.view === 'memos' && state.memoProject === key ? ' active' : ''),
     });
     if (projId) item.setAttribute('data-proj-id', String(projId));
-    const select = () => { state.view = 'memos'; state.memoProject = key; renderAll(); };
+    if (projId && projId === _treeReveal.id && Date.now() < _treeReveal.until) item.classList.add('tree-reveal');
+    const select = () => { _treeFromSidebar = true; state.view = 'memos'; state.memoProject = key; renderAll(); };
     if (editFn) {
       let timer = null;
       item.addEventListener('click', () => {
@@ -4175,6 +4274,22 @@ function renderSidebar() {
     }
     // ⇅ : un dossier à enfants encore ouvert → tout replier ; sinon tout déplier. Écrit les clés
     // `sbProjOpen:<id>`, celles que le panneau mobile lit aussi : il suit.
+    // [CONFORT-LECTURE] cadenas : verrouillé = l'arbre reste plié comme on l'a laissé (suivi coupé).
+    const locked = !treeFollowOn();
+    const lockBtn = el('button', {
+      class: 'sb-follow',   // classe propre : `.sb-section-add` reste le seul ⇅ de l'en-tête
+      attrs: { type: 'button', 'aria-pressed': String(locked),
+        'aria-label': locked ? 'Rétablir le suivi de l’arbre' : 'Couper le suivi de l’arbre',
+        title: locked ? 'Arbre verrouillé : il ne suit plus le dossier ouvert (cliquer pour rétablir le suivi)'
+          : 'Suivi actif : l’arbre se déplie sur le dossier ou le mémo ouvert (cliquer pour le verrouiller)' },
+      on: { click: (e) => {
+        e.stopPropagation();   // le cadenas ne replie pas la section
+        try { localStorage.setItem('treeFollow', locked ? '1' : '0'); } catch (_) {}
+        renderSidebar();
+      } },
+    });
+    lockBtn.appendChild(hdrIconAt(locked ? 'lock' : 'lock-open', 14));
+    dHead.appendChild(lockBtn);
     const withKids = state.projects.filter(p => projectChildren(p.id).length);
     const anyOpen = withKids.some(p => sbProjOpen(p.id));
     dHead.appendChild(el('button', {
@@ -5261,7 +5376,7 @@ function openFileSource(s) {
   if (!s) return;
   if (s.type === 'memo') {
     const m = (state.memos || []).find(x => x.id === s.id);
-    if (m) { openMemoEditor(m); return; }
+    if (m) { openMemoRead(m); return; }   // [CONFORT-LECTURE]
   }
   if (s.type === 'project') { state.view = 'memos'; state.memoProject = s.id; renderAll(); }
 }
@@ -6437,7 +6552,7 @@ function renderTreeView() {
   const connOf = treeConnector;
 
   function memoRow(m, conn) {
-    const row = el('div', { class: 'tree-row tree-memo', on: { click: () => openMemoEditor(m) } });
+    const row = el('div', { class: 'tree-row tree-memo', on: { click: () => openMemoRead(m) } });
     row.appendChild(el('span', { class: 'tree-pre', text: conn }));
     row.appendChild(el('span', { class: 'tree-check', text: m.done ? '✓' : '' }));
     const pip = el('span', { class: 'tree-pip' });
@@ -8236,7 +8351,7 @@ function linkTargetsRow(link) {
       e.stopPropagation();
       if (r.kind === 'project') { goToProjectBoard(r.id); return; }
       const m = (state.memos || []).find(x => x.id === r.id);
-      if (m) openMemoEditor(m);
+      if (m) openMemoRead(m);   // [CONFORT-LECTURE]
     });
     chip.appendChild(corps);
     const x = el('button', { class: 'lref-x', text: '×', attrs: { type: 'button', title: 'Délier',
@@ -8554,13 +8669,14 @@ function renderMeLinks(memo) {
       const target = (state.memos || []).find((x) => x.id === otherId);
       if (!target) return;
       memoEditDialog.close();
-      setTimeout(() => openMemoEditor(target), 60);   // même mécanique que [MEMO-CARD-CLICK]
+      setTimeout(() => openMemoRead(target), 60);   // [CONFORT-LECTURE] lien = lecture ([MEMO-CARD-CLICK])
     },
   });
   if (sec) box.appendChild(sec);
 }
 
 function openMemoEditor(memo) {
+  if (memo && memo.project_id) followTree(memo.project_id);   // [CONFORT-LECTURE]
   const q = getQuill();
   if (!q) return false;
   editingMemoId = memo.id;
@@ -9179,7 +9295,7 @@ function memoViewCfg() {
       if (!m) return null;
       const projs = projectAncestorIds(m.project_id).reverse()
         .map(pid => state.projects.find(p => p.id === pid)).filter(Boolean)
-        .map(p => ({ emoji: p.emoji, color: usableProjColor(p.color), name: p.name }));
+        .map(p => ({ id: p.id, emoji: p.emoji, color: usableProjColor(p.color), name: p.name }));
       const created = m.created_at ? new Date(m.created_at) : null;
       const updated = m.updated_at ? new Date(m.updated_at) : null;
       const fmt = (d) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -9204,6 +9320,8 @@ function memoViewCfg() {
       };
     },
     onEdit: (m) => openMemoEditor(m),
+    onCrumb: (pid) => openFolderBoard(pid),          // [CONFORT-LECTURE] fil d'Ariane cliquable
+    onReveal: (m) => revealInTree(m.project_id),     // [CONFORT-LECTURE] viseur, même si suivi coupé
     printUrl: (m) => '/print/memo/' + m.id,  // [MEMO-PRINT] owner seulement
     pdfUrl: (m) => '/api/memos/' + m.id + '/pdf',  // [MEMO-PDF v2]
     // [MEMO-VIEW évolution] cocher depuis la fiche = MÊME appel que la card (patchMemo → PUT
@@ -9291,6 +9409,15 @@ function taskEl(memo) {
     }
   }
   if (!coverName) wireChecklist(content, memo);   // [CARD-COVER] pas de checklist sur une couverture
+  // [CONFORT-LECTURE] la carte s'ouvre en LECTURE (titre, extrait). Cases, liens, pastilles et
+  // boutons gardent leur propre geste ; une sélection de texte n'ouvre rien.
+  content.addEventListener('click', (e) => {
+    if (e.target.closest('a, button, input, label, select, textarea, li[data-list], .badge.clickable, .task-pictos, .memo-link-chip, [data-link-memo]')) return;
+    const sel = window.getSelection && window.getSelection();
+    if (sel && String(sel).trim()) return;
+    openMemoRead(memo);
+  });
+  content.style.cursor = 'pointer';
   // [CARD-PREVIEW] rangée de pictos « signature » sous le titre/extrait (☑/📷/📎/💬), qui absorbe
   // les anciens badges 📎/💬/☑. Clics : 📷 → visionneuse, 📎 → pop-in fichiers, 💬 → le fil.
   // [CARD-BADGE-CLICKABLE] Le 💬 dépliait le fil DANS la card — le comportement d'avant
@@ -9315,7 +9442,7 @@ function taskEl(memo) {
   // Clic = ouvre l'éditeur du mémo relié SANS changer de vue (mécanique [MEMO-CARD-CLICK]).
   const lrow = memoLinkChips(memo.links, (otherId) => {
     const target = (state.memos || []).find((x) => x.id === otherId);
-    if (target) openMemoEditor(target);
+    if (target) openMemoRead(target);   // [CONFORT-LECTURE] un lien vers un mémo s'ouvre en lecture
   });
   if (lrow) content.appendChild(lrow);
   // [LINK-REFS] v28 : les liens RELIÉS rejoignent la même rangée que les mémos reliés — un seul
@@ -9474,6 +9601,15 @@ function taskEl(memo) {
     if (fp) {
       footProj.appendChild(comboIcon(fp.emoji, fp.color, null));
       footProj.appendChild(el('span', { text: fp.name }));
+      // [CONFORT-LECTURE D] l'étiquette du dossier est un lien : ouvre le dossier et le révèle
+      // dans l'arbre (geste explicite, comme le viseur : marche même cadenas fermé).
+      footProj.classList.add('foot-proj-link');
+      footProj.setAttribute('role', 'button');
+      footProj.tabIndex = 0;
+      footProj.title = 'Ouvrir le dossier « ' + fp.name + ' »';
+      const go = (e) => { e.stopPropagation(); openCardFolder(fp.id); };
+      footProj.addEventListener('click', go);
+      footProj.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
     }
   }
   foot.appendChild(footProj);
@@ -9867,6 +10003,9 @@ function renderBoard() {
       tb.add({ icon: 'pencil', label: 'Modifier',
         title: 'Modifier ce projet (nom, emoji, couleur, description…)',
         onClick: () => openCreateDialog('project', proj) }); tbCount++;
+      // [CONFORT-LECTURE] viseur « Retrouver dans l'arbre » : à la demande, même si le suivi est coupé.
+      tb.add({ icon: 'focus-2', label: 'Retrouver', title: 'Retrouver ce dossier dans l’arbre',
+        onClick: () => revealInTree(proj.id) }).setAttribute('data-act', 'reveal'); tbCount++;
       tb.add({ icon: 'share', label: 'Partager',
         title: 'Partager ce projet par lien (sans compte)',
         onClick: () => openShareDialog('project', proj.id, proj.name) }); tbCount++;
@@ -9974,6 +10113,24 @@ function renderBoard() {
   // d'infos → barre d'actions. La barre + les contrôles de vote-dossier sont appendés APRÈS le bloc
   // description/infos (plus bas). `title` ne contient que l'emoji + le nom + les badges de lieu.
   board.appendChild(title);
+  // [CONFORT-LECTURE] fil d'Ariane du dossier (« Mine › Loisir › Achat »), calculé depuis l'arbre
+  // chargé ; chaque parent est cliquable. Utile surtout sur téléphone, où l'arbre est caché.
+  if (typeof state.memoProject === 'number') {
+    const chain = projectAncestorIds(state.memoProject).reverse()
+      .map(id => state.projects.find(p => p.id === id)).filter(Boolean);
+    if (chain.length > 1) {
+      const crumb = el('nav', { class: 'me-crumb', attrs: { id: 'board-crumb', 'aria-label': 'Fil d’Ariane' } });
+      chain.forEach((p, i) => {
+        if (i) crumb.appendChild(el('span', { class: 'me-sep', text: '›' }));
+        const last = i === chain.length - 1;
+        const node = el(last ? 'span' : 'button', { class: 'me-crumb-node', text: p.name });
+        if (last) node.setAttribute('aria-current', 'page');
+        else { node.type = 'button'; node.title = 'Ouvrir « ' + p.name + ' »'; node.addEventListener('click', () => openFolderBoard(p.id)); }
+        crumb.appendChild(node);
+      });
+      board.appendChild(crumb);
+    }
+  }
 
   // [UI-POLISH-BOARD] drop-zone fichiers + 🎤 Vocal du dossier : capturés ici, appendés plus bas
   // (juste au-dessus du 1er en-tête de section / état vide, collés à la liste — pas près du titre).
@@ -10689,9 +10846,8 @@ function renderMemos() {
     note.appendChild(miniRow);
     // [MEMO-CARD-CLICK] clic = ouvrir DIRECTEMENT l'éditeur, sans changer de vue (fermer = revenir
     // où on était). Repli sur l'ancien comportement si l'éditeur Quill n'est pas prêt.
-    note.addEventListener('click', () => {
-      if (openMemoEditor(memo) === false) { state.view = 'memos'; expandedMemos.add(memo.id); renderAll(); }
-    });
+    // [CONFORT-LECTURE] lecture par défaut : la fiche de lecture ; écrire = ✎ ou double-clic.
+    note.addEventListener('click', () => openMemoRead(memo));
     wrap.appendChild(note);
   });
   if (doneCount) {
@@ -11111,7 +11267,7 @@ function ownerSearchResults(q, scope, date) {
       emoji: m.emoji || '📝',
       title: m.title || stripHTML(m.content).slice(0, 80) || '(sans titre)',
       sub: projLabel(m.project_id),
-      onOpen: () => openMemoEditor(m),
+      onOpen: () => openMemoRead(m),   // [CONFORT-LECTURE] lecture par défaut
     }));
     return out;
   }
@@ -11127,7 +11283,7 @@ function ownerSearchResults(q, scope, date) {
       emoji: m.emoji || '📝',
       title: m.title || stripHTML(m.content).slice(0, 80) || '(sans titre)',
       sub: projLabel(m.project_id),
-      onOpen: () => openMemoEditor(m),
+      onOpen: () => openMemoRead(m),   // [CONFORT-LECTURE] lecture par défaut
     }));
   }
   if (scope === 'links' || scope === 'all') {

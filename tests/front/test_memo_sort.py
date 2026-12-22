@@ -35,13 +35,20 @@ BUREAU = {"width": 1500, "height": 1000}
 
 # Ordre de CRÉATION (A le plus ancien). Les dates sont en novembre 2026, donc toutes à venir :
 # les six mémos se répartissent entre « À VENIR » et « SANS DATE », jamais « EN RETARD ».
+def _j(n):
+    """Date à J+10+n : les échéances restent « à venir » quel que soit le jour du run
+    (les dates fixes de novembre 2026 étaient passées le 22/12 → tuile « À venir » vide)."""
+    import datetime as _dt
+    return (_dt.date.today() + _dt.timedelta(days=10 + n)).isoformat()
+
+
 _DECOR = [
-    ("MS alpha", "2026-11-05", ""),
-    ("MS bravo", "2026-11-06", "2026-11-08"),   # une PLAGE, classée par son début
-    ("MS charlie", "2026-11-20", ""),
+    ("MS alpha", _j(5), ""),
+    ("MS bravo", _j(6), _j(8)),   # une PLAGE, classée par son début
+    ("MS charlie", _j(20), ""),
     ("MS delta", "", ""),
     ("MS echo", "", ""),
-    ("MS foxtrot", "2026-11-02", ""),
+    ("MS foxtrot", _j(2), ""),
 ]
 # Ordre MANUEL voulu (indices dans _DECOR) : ne coïncide avec aucun des trois tris.
 _MANUEL = (3, 2, 0, 5, 4, 1)          # delta, charlie, alpha, foxtrot, echo, bravo
