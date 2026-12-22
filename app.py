@@ -900,11 +900,17 @@ def _import_memo_urls(db, memo_id, memo_uid, url_list, now):
     return added
 
 
+# Patience d'une requête devant une base verrouillée. Les 5 s par défaut de sqlite3 ne suffisent pas
+# quand un rendu PDF charge le worker : un lecteur ralenti garde son verrou plus longtemps, et l'écriture
+# d'à côté finissait en 500 « database is locked ». DOIT rester sous `API_TIMEOUT` (30 s) du MCP.
+DB_BUSY_TIMEOUT = 20
+
+
 def get_db():
     db = getattr(g, "_database", None)
     if db is None:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-        db = g._database = sqlite3.connect(DB_PATH)
+        db = g._database = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
     return db
