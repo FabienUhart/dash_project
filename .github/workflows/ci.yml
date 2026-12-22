@@ -63,6 +63,7 @@ jobs:
   # veut pas que sa lenteur masque un rouge back. Les deux sont bloquants.
   tests-back:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -88,6 +89,7 @@ jobs:
 
   tests-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -23,6 +23,7 @@ jobs:
   # Zimaboard — on ne teste pas sur la machine qu'on s'apprête à déployer.
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
