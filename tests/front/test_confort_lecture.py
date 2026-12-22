@@ -322,6 +322,103 @@ def test_pas_de_gsap_sur_la_fiche(page, live_server, console_errors):
     assert _erreurs_js(console_errors) == []
 
 
+# ---- [V30.6.289] plein écran : la fiche défile, la page derrière ne bouge pas, rien n'est coupé
+
+_LONG = ("<p>" + "Texte long à lire. " * 700 + "</p><p>https://exemple.test/" + "segment" * 60 + "</p>"
+         "<p>FIN DE LA FICHE</p>")
+
+
+def _plein_ecran(page, live_server, storage=None):
+    """Fiche longue en plein écran, au-dessus d'une page longue déjà défilée à 300 px."""
+    mid = _memo(live_server, "CL plein écran", contenu=_LONG)
+    _boot(page, live_server, storage=storage)
+    page.evaluate("() => { const d = document.createElement('div'); d.style.height = '3000px'; document.body.appendChild(d); window.scrollTo(0, 300); }")
+    assert page.evaluate("() => window.scrollY") == 300
+    fiche = _ouvrir_fiche(page, mid)
+    page.wait_for_timeout(350)   # animation d'entrée (dlg-in : translate + scale) terminée
+    normal = fiche.bounding_box()
+    fiche.locator(".mv-full-btn").click()
+    page.wait_for_timeout(450)   # transition CSS de 0,22 s
+    return fiche, normal
+
+
+def _geometrie(page):
+    return page.evaluate("""() => {
+      const box = (s) => { const r = document.querySelector('#memo-view-dialog' + s).getBoundingClientRect();
+        return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
+      const s = document.querySelector('#memo-view-dialog .mv-scroll'), d = document.getElementById('memo-view-dialog');
+      return { dlg: box(''), bar: box(' .mv-bar'), zone: box(' .mv-scroll'), col: box(' .mv-col'),
+        vw: innerWidth, vh: innerHeight, scrollX: s.scrollWidth - s.clientWidth, scrollY: s.scrollHeight - s.clientHeight,
+        dlgX: d.scrollWidth - d.clientWidth, dlgY: d.scrollHeight - d.clientHeight };
+    }""")
+
+
+def _exactement_la_fenetre(g):
+    assert abs(g["dlg"]["l"]) < 1 and abs(g["dlg"]["t"]) < 1, g
+    assert abs(g["dlg"]["r"] - g["vw"]) < 1 and abs(g["dlg"]["b"] - g["vh"]) < 1, g
+    assert g["dlgX"] <= 0 and g["dlgY"] <= 0, "rien ne dépasse du dialog : %s" % g
+    assert abs(g["zone"]["t"] - g["bar"]["b"]) < 1 and abs(g["zone"]["b"] - g["vh"]) < 1, g
+
+
+def test_plein_ecran_la_molette_defile_la_fiche_pas_la_page(page, live_server, console_errors):
+    fiche, _ = _plein_ecran(page, live_server)
+    g = _geometrie(page)
+    _exactement_la_fenetre(g)
+    assert g["scrollY"] > 0, g
+    page.mouse.move(BUREAU["width"] / 2, BUREAU["height"] / 2)
+    for _i in range(30):   # bien au-delà du bas : le surplus ne doit pas passer à la page
+        page.mouse.wheel(0, 1500)
+        page.wait_for_timeout(20)
+    page.wait_for_timeout(300)
+    bas = page.evaluate("() => { const s = document.querySelector('#memo-view-dialog .mv-scroll'); return s.scrollHeight - s.clientHeight - s.scrollTop; }")
+    assert bas <= 1, "le bas de la fiche est atteint (reste %s px)" % bas
+    expect(fiche.get_by_text("FIN DE LA FICHE")).to_be_in_viewport()
+    assert page.evaluate("() => window.scrollY") == 300
+    assert _erreurs_js(console_errors) == []
+
+
+@pytest.mark.parametrize("largeur", ["narrow", "medium", "wide"])
+def test_plein_ecran_fenetre_retrecie_rien_n_est_coupe(page, live_server, console_errors, largeur):
+    fiche, _ = _plein_ecran(page, live_server, storage={"mvWidth": largeur})
+    for w, h in ((1280, 800), (900, 793), (412, 915)):
+        page.set_viewport_size({"width": w, "height": h})   # sans attente : la fiche suit d'emblée
+        g = _geometrie(page)
+        _exactement_la_fenetre(g)
+        assert g["scrollX"] <= 0, "débordement horizontal à %d px : %s" % (w, g)
+        assert g["col"]["l"] >= 0 and g["col"]["r"] <= w, g
+        assert abs(g["col"]["l"] - (w - g["col"]["r"])) <= 16, "colonne centrée (ascenseur près) : %s" % g
+        expect(fiche.locator(".mv-full-btn")).to_be_visible()   # toujours un moyen de réduire
+    assert _erreurs_js(console_errors) == []
+
+
+def test_sortie_du_plein_ecran_revient_a_l_etat_normal(page, live_server, console_errors):
+    fiche, normal = _plein_ecran(page, live_server)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(450)
+    apres = fiche.bounding_box()
+    assert all(abs(apres[k] - normal[k]) < 1 for k in normal), (normal, apres)
+    expect(fiche.locator(".mv-foot")).to_be_visible()
+    assert page.evaluate("() => window.scrollY") == 300
+    page.keyboard.press("Escape")
+    expect(fiche).to_be_hidden()
+    assert page.evaluate("() => window.scrollY") == 300
+    page.mouse.move(BUREAU["width"] / 2, BUREAU["height"] / 2)
+    page.mouse.wheel(0, 200)
+    page.wait_for_function("() => window.scrollY > 300", timeout=3_000)   # la page redéfile
+    assert _erreurs_js(console_errors) == []
+
+
+def test_mode_normal_la_page_derriere_ne_bouge_pas(page, live_server, console_errors):
+    fiche, _ = _plein_ecran(page, live_server)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(450)
+    page.mouse.move(5, BUREAU["height"] / 2)   # sur le voile, hors de la fiche
+    page.mouse.wheel(0, 600)
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => window.scrollY") == 300
+    assert _erreurs_js(console_errors) == []
+
+
 # ============================================================ C. lecture par défaut
 
 

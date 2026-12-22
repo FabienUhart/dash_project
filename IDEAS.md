@@ -29,7 +29,7 @@ _(**22 déc. 2026** : [CONFORT-LECTURE] livré sur branche **V30.6.288** (retrou
 14. **[DEBUG-RECORDER]** — enregistreur de diagnostic **intégré à l'app** (idée Fabien, reco Cowork du 8/08) : mode OFF par défaut, journalise clics + ouverture/fermeture des `<dialog>` **avec leur état** (`open`/`:modal`/`display`) + erreurs console + contexte (viewport, version, navigateur), bouton « Copier le log », **tout local, aucun envoi réseau**. Motif : c'est exactement l'état interne qui aurait montré le fantôme de [POPIN-GHOST-FIX] du premier coup. Utile **avant** de reprendre la chasse aux bugs mobiles.
 
 
-### ✅ [CONFORT-LECTURE] — retrouver dans l'arbre, agrandir et lire, lecture par défaut → **Fait — [V30.6.288]** (22 déc. 2026)
+### ✅ [CONFORT-LECTURE] — retrouver dans l'arbre, agrandir et lire, lecture par défaut → **Fait — [V30.6.288]** (22 déc. 2026) · correctif plein écran **[V30.6.289]**
 
 Mémos Dash #676 ([TREE-REVEAL], 8/10) et #677 ([LECTURE-LARGE], 8/10), cadrés par Fabien et Cowork les 20 et 22/12. Détail dans `REALISATION.md`. Restes (⏳, non demandés par le brief) : réglages de lecture côté invité **par jeton** (aujourd'hui localStorage de l'appareil, comme l'owner) ; même plein écran pour le futur mode page ([PAGES], [MEMO-READ]) ; agenda et carte Leaflet ouvrent encore l'éditeur (choix antérieurs) — à aligner sur la lecture par défaut si Fabien le souhaite ; « Retrouver » pour un mémo de l'Inbox (pas de dossier : bouton absent).
 

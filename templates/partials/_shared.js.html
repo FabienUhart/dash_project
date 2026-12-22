@@ -4874,8 +4874,13 @@ function _mvStyle() {
   // ⚠ Jinja : jamais une accolade ouvrante suivie d'un dièse dans ces chaînes (commentaire Jinja).
   st.textContent =
     '#memo-view-dialog{transition:width .22s ease,max-width .22s ease,height .22s ease,max-height .22s ease,border-radius .22s ease}'
-    + '#memo-view-dialog.mv-full{width:100vw !important;max-width:100vw !important;height:100dvh !important;'
-    + 'max-height:100dvh !important;margin:0 !important;inset:0 !important;border-radius:0 !important;border:none !important}'
+    // [V30.6.289] sans `display:flex`, `.mv-scroll` n'avait aucune hauteur bornée en plein écran : la fiche
+    // était rognée au lieu de défiler. ([open] : sinon on écrase le dialog:not([open]){display:none} natif.)
+    + '#memo-view-dialog[open]{display:flex}'
+    // Pas de transition de taille en plein écran : la fiche suit la fenêtre d'emblée au redimensionnement.
+    + '#memo-view-dialog.mv-full{width:100vw !important;max-width:none !important;height:100dvh !important;'
+    + 'max-height:none !important;margin:0 !important;inset:0 !important;transform:none !important;'
+    + 'border-radius:0 !important;border:none !important;transition:none}'
     + '#memo-view-dialog .mv-bar{display:flex;align-items:center;gap:0.35rem;flex:0 0 auto;padding:0.45rem 0.9rem;'
     + 'border-bottom:1px solid var(--border);background:var(--panel);transition:opacity .25s ease}'
     + '#memo-view-dialog .mv-bar .mv-gap{flex:1 1 auto}'
@@ -4885,12 +4890,13 @@ function _mvStyle() {
     + '#memo-view-dialog .mv-seg button{border:none;border-radius:0;background:transparent;color:var(--muted)}'
     + '#memo-view-dialog .mv-seg button + button{border-left:1px solid var(--border)}'
     + '#memo-view-dialog .mv-seg button[aria-pressed="true"]{background:var(--panel-2);color:var(--text);box-shadow:inset 0 1px 3px rgba(0,0,0,0.18)}'
-    + '#memo-view-dialog .mv-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;max-height:430px;padding:1.1rem 1.35rem}'
+    + '#memo-view-dialog .mv-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;'
+    + 'max-height:430px;padding:1.1rem 1.35rem}'
     + '#memo-view-dialog.mv-full .mv-scroll{max-height:none;padding:1.6rem 2rem 3rem}'
     + '#memo-view-dialog .mv-col{margin:0 auto;font-size:var(--mv-font,0.98rem)}'
-    + '#memo-view-dialog .mv-col[data-w="narrow"]{max-width:70ch}'
-    + '#memo-view-dialog .mv-col[data-w="medium"]{max-width:95ch}'
-    + '#memo-view-dialog .mv-col[data-w="wide"]{max-width:none}'
+    + '#memo-view-dialog .mv-col[data-w="narrow"]{max-width:min(70ch,100%)}'
+    + '#memo-view-dialog .mv-col[data-w="medium"]{max-width:min(95ch,100%)}'
+    + '#memo-view-dialog .mv-col[data-w="wide"]{max-width:100%}'
     + '#memo-view-dialog .mv-body{font-size:1em;line-height:1.75}'
     + '#memo-view-dialog .mv-meta{transition:opacity .25s ease}'
     + '#memo-view-dialog.mv-quiet .mv-bar,#memo-view-dialog.mv-quiet .mv-meta{opacity:0;pointer-events:none}'
@@ -4900,7 +4906,7 @@ function _mvStyle() {
     + 'font:inherit;color:inherit}'
     + '#memo-view-dialog button.mv-crumb-node{cursor:pointer;border-radius:4px}'
     + '#memo-view-dialog button.mv-crumb-node:hover{color:var(--accent);text-decoration:underline}'
-    + '@media (max-width:900px),(pointer:coarse){' + '#memo-view-dialog .mv-full-btn,#memo-view-dialog .mv-seg-w{display:none !important}}'
+    + '@media (max-width:900px),(pointer:coarse){' + '#memo-view-dialog:not(.mv-full) .mv-full-btn,#memo-view-dialog .mv-seg-w{display:none !important}}'
     + '@media (prefers-reduced-motion:reduce){' + '#memo-view-dialog,#memo-view-dialog .mv-bar,#memo-view-dialog .mv-meta{transition:none}}';
   document.head.appendChild(st);
 }
@@ -5176,6 +5182,7 @@ function openMemoView(cfg, memoId) {
 /* [CONFORT-LECTURE] Plein écran de la fiche : CLASSE + transition CSS, rien d'autre (invariant 8). */
 function _mvSetFull(dlg, on) {
   dlg.classList.toggle('mv-full', !!on);
+  if (!on) dlg.classList.remove('mv-quiet');   // retour à l'état normal : la barre est là
   const b = dlg.querySelector('.mv-full-btn');
   if (b) {
     const old = b.querySelector('svg');   // bouton Luciole : on change l'icône, pas sa structure
