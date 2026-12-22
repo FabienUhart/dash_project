@@ -5179,6 +5179,16 @@ function openMemoView(cfg, memoId) {
   if (!dlg.open) dlg.showModal();
 }
 
+/* [CC-BOITE] Une image insérée dans un mémo pointe sur `/api/attachments/<id>` (owner, derrière Authelia).
+   Chez un invité, la même pièce se lit par l'URL de SON jeton (périmètre vérifié serveur). À appeler sur
+   le contenu encore INERTE du <template> : une fois dans la page, l'image d'origine serait demandée. */
+function scopeInlineImages(root, token) {
+  root.querySelectorAll('img').forEach(im => {
+    const m = /^\/api\/attachments\/(\d+)$/.exec(im.getAttribute('src') || '');
+    if (m) im.setAttribute('src', '/share/' + token + '/attachment/' + m[1]);
+  });
+}
+
 /* [CONFORT-LECTURE] Plein écran de la fiche : CLASSE + transition CSS, rien d'autre (invariant 8). */
 function _mvSetFull(dlg, on) {
   dlg.classList.toggle('mv-full', !!on);

@@ -391,6 +391,8 @@ dialog::backdrop { background: rgba(6,9,12,0.62); }
 /* [V30.6.289] Pop-in modale ouverte = la page derrière ne défile plus (sa position est conservée).
    Sur <html> SEULEMENT : `overflow` sur <body> en ferait un conteneur de défilement et casserait les sticky. */
 html:has(dialog:modal) { overflow: hidden; }
+/* [CC-BOITE] image jointe insérée dans le contenu */
+.task-content img { max-width: 100%; height: auto; border-radius: 8px; }
 /* [MAP-CLOSE-UX] En-tête carte : titre + ✕ collés en haut (sticky), fond opaque. */
 .map-head { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.55rem;
   position: sticky; top: 0; z-index: 25; background: var(--panel); }
@@ -700,13 +702,14 @@ function confirmPopin(msg, { title = 'Confirmer la suppression', okLabel = 'Supp
   const by = document.getElementById('confirm-yes'), bn = document.getElementById('confirm-no');
   by.addEventListener('click', yes); bn.addEventListener('click', no); confirmDialog.showModal();
 }); }
-function sanitize(html) {
+function sanitize(html, token) {
   const tpl = document.createElement('template'); tpl.innerHTML = html;
   tpl.content.querySelectorAll('script,style,iframe,object,embed,link,meta,form').forEach(n => n.remove());
   tpl.content.querySelectorAll('*').forEach(n => { [...n.attributes].forEach(a => {
     if (/^on/i.test(a.name)) n.removeAttribute(a.name);
     if ((a.name === 'href' || a.name === 'src') && /^\s*javascript:/i.test(a.value)) n.removeAttribute(a.name);
   }); if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); } });
+  scopeInlineImages(tpl.content, token);   // [CC-BOITE]
   return tpl.content;
 }
 function isRich(c) { return /<(p|div|ul|ol|li|br|strong|em|u|s|a|h[1-6]|blockquote|pre|code|span|table)[\s>/]/i.test(c || ''); }
@@ -1366,7 +1369,7 @@ function memoCard(m) {
     content.appendChild(memoCoverHead(m, memoCoverTexts(m, stripTags)));
   } else if (m.title) {
     const tl = el('div', { class: 'task-title' }); if (m.emoji) tl.appendChild(el('span', { text: m.emoji + ' ' })); tl.appendChild(el('span', { text: m.title })); content.appendChild(tl);
-    if (m.content) { const c = el('div'); if (isRich(m.content)) c.appendChild(sanitize(m.content)); else c.appendChild(linkify(m.content)); dressLinks(c); content.appendChild(c);
+    if (m.content) { const c = el('div'); if (isRich(m.content)) c.appendChild(sanitize(m.content, m.share_token)); else c.appendChild(linkify(m.content)); dressLinks(c); content.appendChild(c);
       if (m.can_edit) wireChecklist(content, m); }
   } else {
     // [MEMO-TITLE-FALLBACK] Pas de titre : accroche du contenu en style titre (gras), sans doublon
@@ -1384,7 +1387,7 @@ function memoCard(m) {
       // reste du contenu riche (checklists/tableaux préservés), sans duplication.
       const sp = splitLeadHtml(m.content);
       content.appendChild(el('div', { class: 'task-title', text: memoLeadText(sp.lead) }));
-      if (stripTags(sp.restHtml).trim()) { const c = el('div'); c.appendChild(sanitize(sp.restHtml)); dressLinks(c); content.appendChild(c); }
+      if (stripTags(sp.restHtml).trim()) { const c = el('div'); c.appendChild(sanitize(sp.restHtml, m.share_token)); dressLinks(c); content.appendChild(c); }
       if (m.can_edit) wireChecklist(content, m);
     }
   }
@@ -2273,7 +2276,7 @@ function hubMemoViewCfg() {
         + ' à ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
       const due = dueInfo(m);
       let node = null;
-      if (isRich(m.content)) { node = el('div', {}); node.appendChild(sanitize(m.content)); }
+      if (isRich(m.content)) { node = el('div', {}); node.appendChild(sanitize(m.content, m.share_token)); }
       else if ((m.content || '').trim()) { node = el('div', { attrs: { style: 'white-space:pre-wrap' } }); node.appendChild(linkify(m.content)); }
       if (node) dressLinks(node);   // [LINK-RENDER] fiche de lecture
       return {

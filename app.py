@@ -1,3 +1,4 @@
+import base64
 import calendar
 import hashlib
 import hmac
@@ -22,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import parseaddr
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import re
 
@@ -1809,6 +1810,22 @@ def init_db():
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_notif_recipient ON notifications (recipient, level, read_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_notif_memo ON notifications (memo_id)")
+    # [CC-BOITE] messages entre agents. Volatile, JAMAIS exportée (comme notifications). Additive.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            memo_id INTEGER,
+            created_at TEXT NOT NULL,
+            read_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_box_recipient ON agent_messages (recipient, read_at)")
     conn.commit()
     conn.close()
 
@@ -8901,6 +8918,7 @@ def activity():
             "pending_guests": pending,
             "unseen": unread_me,          # compat : même valeur que unread_me pendant ce lot, retiré en V2
             "unread_me": unread_me,
+            "box_unread": _box_unread(db),   # [CC-BOITE] badge de la sidebar
             "role_requests": role_reqs,
             "admin_actions": admin_acts,
             "revisions": out_rev,
@@ -13784,6 +13802,7 @@ from functools import wraps
 from html.parser import HTMLParser
 
 from flask import Blueprint
+from werkzeug.datastructures import FileStorage
 
 from api.v1.openapi import OPENAPI
 
@@ -13797,7 +13816,7 @@ API_SORTS = ("manual", "newest", "updated", "due")
 API_TOKEN_PREFIX = "dash_"
 # [DASH-MCP] versions des clients officiels, servies par GET /api/v1/client-versions (un client compare
 # et propose la mise à jour). None = client pas encore livré.
-CLIENT_VERSIONS = {"mcp": "1.0.0", "cli": None, "extension": None}
+CLIENT_VERSIONS = {"mcp": "1.1.0", "cli": None, "extension": None}
 X_DASH_CLIENT_RE = re.compile(r"^([a-z][a-z0-9-]{0,30})/([\w.+-]{1,40})(?:\s+\((.{0,80})\))?$")
 
 # Compteurs d'abus EN MÉMOIRE DE PROCESSUS, clé (sujet, nature, minute). Gunicorn tourne 2 workers :
@@ -13956,7 +13975,7 @@ def _api_v1_headers(resp):
     return resp
 
 
-def require_token(scope):
+def require_token(scope, body_max=API_BODY_MAX):
     """Porte unique de l'API v1 (invariant 10). `scope` ∈ {'read','write'} : ce que la route EXIGE.
     La vue décorée porte `_requires_token` — la batterie d'invariants parcourt `app.url_map` et refuse
     toute route /api/v1 sans cette marque."""
@@ -13985,8 +14004,10 @@ def require_token(scope):
                 resp = _api_json({"error": "quota dépassé"}, 429)
                 resp.headers["Retry-After"] = str(retry)
                 return resp
-            if kind == "write" and (request.content_length or 0) > API_BODY_MAX:
+            if kind == "write" and (request.content_length or 0) > body_max:
                 _api_audit(db, tok["id"], 413)
+                if body_max != API_BODY_MAX:
+                    return _api_json(*_attach_too_big())
                 return _api_json({"error": "corps trop volumineux (256 Ko max)"}, 413)
             g.api_token = tok
             g.api_memo_id = None
@@ -14114,8 +14135,10 @@ _HTML_DROP = {"script", "style", "iframe", "object", "embed", "link", "meta", "f
               "textarea", "select", "svg", "math", "template", "noscript"}
 _HTML_ALLOW = {"p", "br", "strong", "b", "em", "i", "u", "s", "strike", "a", "ul", "ol", "li", "h1", "h2", "h3",
                "h4", "h5", "h6", "blockquote", "pre", "code", "span", "div", "sub", "sup", "table", "thead",
-               "tbody", "tfoot", "tr", "td", "th", "col", "colgroup", "hr"}
-_HTML_VOID = {"br", "hr", "col"}
+               "tbody", "tfoot", "tr", "td", "th", "col", "colgroup", "hr", "img"}
+_HTML_VOID = {"br", "hr", "col", "img"}
+# [CC-BOITE] seule image admise : une pièce jointe du dashboard (jamais un pisteur externe).
+_HTML_IMG_OK_RE = re.compile(r"^/api/attachments/\d+$")
 _HTML_ATTR_ALLOW = {"href", "class", "style", "data-list", "data-mention", "colspan", "rowspan", "target", "rel",
                     "data-row", "data-cell", "width", "height", "spellcheck", "contenteditable"}
 _HTML_STYLE_OK_RE = re.compile(r"^\s*(color|background-color|background|text-align|width|height)\s*:\s*[#\w\s(),.%-]+$", re.I)
@@ -14139,6 +14162,11 @@ class _MemoHtmlCleaner(HTMLParser):
                 self._drop += 1
             return
         if self._drop or tag not in _HTML_ALLOW:
+            return
+        if tag == "img":
+            d = {(k or "").lower(): v or "" for k, v in attrs}
+            if _HTML_IMG_OK_RE.match(d.get("src", "")):
+                self.out.append('<img src="%s" alt="%s">' % (d["src"], html.escape(d.get("alt", ""), quote=True)))
             return
         clean = []
         for k, v in attrs:
@@ -14881,7 +14909,294 @@ def api_v1_patch_folder(folder_id):
     return _api_json(_api_folder_dict(db, folder_id))
 
 
+# ───────────────────────── [CC-BOITE] pièces jointes par l'API (base64 ou URL) ─────────────────────────
+ATTACH_API_MAX = 15 * 1024 * 1024       # après décodage ; l'UI garde ses 300 Mo (multipart streamé)
+ATTACH_API_BODY = 21 * 1024 * 1024      # corps JSON : 15 Mo en base64 (×4/3) + marge
+ATTACH_URL_TIMEOUT = 30                 # s — délai GLOBAL, redirections et goutte-à-goutte compris
+_MIME_RE = re.compile(r"^[a-z0-9.+-]{1,60}/[a-z0-9.+-]{1,60}$")
+
+
+def _attach_too_big():
+    return {"error": "fichier trop volumineux (15 Mo max par l'API ; au-delà, joins-le depuis l'interface)"}, 413
+
+
+def _attach_fetch(url):
+    """Télécharge `url` pour en faire une pièce jointe. Rend ({url, ctype, body}, None, None) ou (None, err, code).
+    Même garde SSRF que [LINK-OG], re-validée à chaque redirection ; un fichier trop gros est REFUSÉ, pas tronqué."""
+    fin = time.monotonic() + ATTACH_URL_TIMEOUT
+    trop_lent = {"error": "téléchargement trop long (%d s max)" % ATTACH_URL_TIMEOUT}, 504
+    seen = url
+    for _ in range(OG_MAX_REDIRECTS + 1):
+        if not _og_url_allowed(seen):
+            return None, {"error": "adresse refusée : http(s) public seulement (ni réseau local, ni hôte introuvable)"}, 400
+        reste = fin - time.monotonic()
+        if reste <= 0:
+            return (None,) + trop_lent
+        r = None
+        try:
+            r = requests.get(seen, timeout=(min(10, reste), reste), allow_redirects=False, stream=True,
+                             headers={"User-Agent": OG_UA})
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = (r.headers.get("Location") or "").strip()
+                if not loc:
+                    return None, {"error": "redirection sans destination"}, 502
+                seen = urljoin(seen, loc)
+                continue
+            if r.status_code != 200:
+                return None, {"error": "le site a répondu %d" % r.status_code}, 502
+            if str(r.headers.get("Content-Length") or "").isdigit() and int(r.headers["Content-Length"]) > ATTACH_API_MAX:
+                return (None,) + _attach_too_big()
+            body = bytearray()
+            for chunk in r.iter_content(65536):
+                body += chunk
+                if len(body) > ATTACH_API_MAX:
+                    return (None,) + _attach_too_big()
+                if time.monotonic() > fin:
+                    return (None,) + trop_lent
+            if not body:
+                return None, {"error": "le site a rendu un fichier vide"}, 502
+            return {"url": seen, "ctype": (r.headers.get("Content-Type") or "").split(";")[0].strip().lower(),
+                    "body": bytes(body)}, None, None
+        except requests.Timeout:
+            return (None,) + trop_lent
+        except Exception:
+            return None, {"error": "téléchargement impossible"}, 502
+        finally:
+            if r is not None:
+                r.close()
+    return None, {"error": "trop de redirections"}, 502
+
+
+def _api_attach(db, memo, raw, filename, mime="", inline=False):
+    """Pièce jointe identique à celle de l'UI (`_save_attachment`, table, ligne 📎 du fil). `mime` est INDICATIF :
+    il complète un nom sans extension ou un type inconnu ; l'aperçu, lui, vient toujours de la signature."""
+    mime = str(mime or "").strip().lower()
+    mime = mime if _MIME_RE.match(mime) else ""
+    name = str(filename or "").strip() or "fichier"
+    if "." not in name and mime:
+        name += mimetypes.guess_extension(mime) or ""
+    info, err = _save_attachment(FileStorage(stream=io.BytesIO(raw), filename=name))
+    if err:
+        return {"error": err}, 400
+    if mime and info["mime"] == "application/octet-stream":
+        info["mime"] = mime
+    now = datetime.now(timezone.utc).isoformat()
+    cur = db.execute(
+        "INSERT INTO attachments (memo_id, memo_uid, filename, orig_name, mime, size, preview, created_at, created_by, share_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', NULL)",
+        (memo["id"], memo["uid"], info["filename"], info["orig"], info["mime"], info["size"], 1 if info["preview"] else 0, now))
+    att_id = cur.lastrowid
+    _attach_log_comment(db, memo, True, [info["orig"]], "moi", None)
+    db.execute("UPDATE memos SET updated_at = ?, source = ? WHERE id = ?", (now, _api_source(), memo["id"]))
+    inline = bool(inline) and info["preview"] and info["mime"].startswith("image/")
+    if inline:
+        base = memo["content"] or ""
+        if base and not _HTML_TAG_RE.search(base):
+            base = _text_to_html(base)      # vieux mémo en texte brut : sinon il serait relu comme du HTML
+        base += '<p><img src="/api/attachments/%d" alt="%s"></p>' % (att_id, html.escape(info["orig"], quote=True))
+        _perform_memo_update(db, memo, {"content": base}, editor="api:" + _api_source(), source=_api_source())
+    _notify_api_write(db, memo["id"], "fichier joint")
+    db.commit()
+    row = db.execute("SELECT * FROM attachments WHERE id = ?", (att_id,)).fetchone()
+    return dict(_attach_row_dict(row, _owner_attach_url(row)), memo_id=memo["id"], inline=inline), 201
+
+
+@api_v1.route("/memos/<int:memo_id>/attachments", methods=["GET"])
+@require_token("read")
+def api_v1_list_attachments(memo_id):
+    db = get_db()
+    if not _api_memo_or_404(db, memo_id):
+        return _api_json({"error": "not found"}, 404)
+    return _api_json({"items": _attachments_map(db, [memo_id], _owner_attach_url).get(memo_id, [])})
+
+
+@api_v1.route("/memos/<int:memo_id>/attachments", methods=["POST"])
+@require_token("write", body_max=ATTACH_API_BODY)
+def api_v1_add_attachment(memo_id):
+    db = get_db()
+    memo = _api_memo_or_404(db, memo_id)
+    if not memo:
+        return _api_json({"error": "not found"}, 404)
+    data = request.get_json(silent=True) or {}
+    b64 = data.get("content_base64")
+    if not str(data.get("filename") or "").strip():
+        return _api_json({"error": "filename requis"}, 400)
+    if not isinstance(b64, str) or not b64.strip():
+        return _api_json({"error": "content_base64 requis"}, 400)
+    try:
+        raw = base64.b64decode(re.sub(r"\s+", "", re.sub(r"^data:[^,]{0,200},", "", b64)), validate=True)
+    except ValueError:
+        return _api_json({"error": "content_base64 : base64 invalide"}, 400)
+    if len(raw) > ATTACH_API_MAX:
+        return _api_json(*_attach_too_big())
+    return _api_json(*_api_attach(db, memo, raw, data["filename"], data.get("mime"), data.get("inline") is True))
+
+
+@api_v1.route("/memos/<int:memo_id>/attachments/from-url", methods=["POST"])
+@require_token("write")
+def api_v1_add_attachment_from_url(memo_id):
+    db = get_db()
+    memo = _api_memo_or_404(db, memo_id)
+    if not memo:
+        return _api_json({"error": "not found"}, 404)
+    data = request.get_json(silent=True) or {}
+    got, err, code = _attach_fetch(str(data.get("url") or "").strip())
+    if err:
+        return _api_json(err, code)
+    memo = _api_memo_or_404(db, memo_id)       # relu : jusqu'à 30 s ont passé, le contenu a pu changer
+    if not memo:
+        return _api_json({"error": "not found"}, 404)
+    name = str(data.get("filename") or "").strip() or os.path.basename(unquote(urlparse(got["url"]).path))
+    return _api_json(*_api_attach(db, memo, got["body"], name, got["ctype"], data.get("inline") is True))
+
+
+# ───────────────────────── [CC-BOITE] la boîte, côté jeton ─────────────────────────
+
+@api_v1.route("/box", methods=["GET"])
+@require_token("read")
+def api_v1_box_list():
+    return _api_json(_box_list(get_db(), request.args))
+
+
+@api_v1.route("/box", methods=["POST"])
+@require_token("write")
+def api_v1_box_post():
+    data = request.get_json(silent=True) or {}
+    sender = BOX_SENDER_BY_SOURCE.get(_api_source()) or _box_name(g.api_token["name"])[:BOX_NAME_MAX]
+    if data.get("sender") and _box_name(data["sender"]) != _box_name(sender):
+        return _api_json({"error": "sender est déduit du jeton (« %s »)" % sender}, 400)
+    return _api_json(*_box_post(get_db(), data, sender))
+
+
+@api_v1.route("/box/<int:msg_id>/read", methods=["POST"])
+@require_token("write")
+def api_v1_box_read(msg_id):
+    return _api_json(*_box_mark_one(get_db(), msg_id))
+
+
+@api_v1.route("/box/read", methods=["POST"])
+@require_token("write")
+def api_v1_box_read_many():
+    """Par lot : `box_read` marque jusqu'à 50 messages, or le quota est de 30 écritures par minute."""
+    ids = (request.get_json(silent=True) or {}).get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > BOX_LIMIT or not all(type(i) is int for i in ids):
+        return _api_json({"error": "ids : 1 à %d entiers" % BOX_LIMIT}, 400)
+    db = get_db()
+    if not _box_mark(db, ids):
+        return _api_json({"error": "message introuvable"}, 404)
+    return _api_json({"unread": _box_unread(db)})
+
+
 app.register_blueprint(api_v1)
+
+
+# ───────────────────────── [CC-BOITE] boîte de messages entre agents ─────────────────────────
+# Cowork, Claude Code et Fabien s'écrivent ici au lieu de passer par le copier-coller. Deux portes,
+# un seul code : `/api/box` (page owner, derrière Authelia) et `/api/v1/box` (jeton, MCP). Noms en
+# texte libre borné. Volatile comme `notifications` : JAMAIS exportée ; aucune suppression.
+BOX_NAME_MAX = 32
+BOX_SUBJECT_MAX = 200
+BOX_BODY_MAX = 200 * 1024
+BOX_LIMIT = 50
+# Côté jeton, l'expéditeur est DÉDUIT (un agent ne signe pas « fabien ») ; autre source = nom du jeton.
+BOX_SENDER_BY_SOURCE = {"claude-chat": "cowork", "claude-code": "cc"}
+
+
+def _box_name(v):
+    return re.sub(r"\s+", " ", str(v or "")).strip().lower()
+
+
+def _box_dict(r):
+    return {k: r[k] for k in ("id", "sender", "recipient", "subject", "body", "memo_id", "memo_title", "created_at", "read_at")}
+
+
+_BOX_SELECT = ("SELECT b.*, m.title AS memo_title FROM agent_messages b "
+               "LEFT JOIN memos m ON m.id = b.memo_id AND COALESCE(m.deleted_at, '') = '' ")
+
+
+def _box_unread(db, where="1", args=()):
+    return db.execute("SELECT COUNT(*) FROM agent_messages b WHERE b.read_at IS NULL AND " + where, args).fetchone()[0]
+
+
+def _box_list(db, q):
+    """`{items, unread}` : les `limit` (≤ 50) plus récents, le plus récent en DERNIER ; `unread` = non lus
+    des mêmes to/from, au-delà de la page."""
+    where, args = ["1"], []
+    for param, col in (("to", "recipient"), ("from", "sender")):
+        if (q.get(param) or "").strip():
+            where.append("b.%s = ?" % col)
+            args.append(_box_name(q.get(param)))
+    w = " AND ".join(where)
+    try:
+        limit = max(1, min(BOX_LIMIT, int(q.get("limit") or BOX_LIMIT)))
+    except (TypeError, ValueError):
+        limit = BOX_LIMIT
+    lus = " AND b.read_at IS NULL" if q.get("unread") in ("1", "true") else ""
+    rows = db.execute(_BOX_SELECT + "WHERE " + w + lus + " ORDER BY b.id DESC LIMIT ?", args + [limit]).fetchall()
+    return {"items": [_box_dict(r) for r in reversed(rows)], "unread": _box_unread(db, w, args)}
+
+
+def _box_post(db, data, sender):
+    """Rend (payload, code)."""
+    sender, recipient = _box_name(sender), _box_name(data.get("recipient"))
+    subject = re.sub(r"\s+", " ", str(data.get("subject") or "")).strip()
+    body = str(data.get("body") or "").strip()
+    for champ, v in (("sender", sender), ("recipient", recipient)):
+        if not v or len(v) > BOX_NAME_MAX:
+            return {"error": "%s : 1 à %d caractères" % (champ, BOX_NAME_MAX)}, 400
+    if not subject or len(subject) > BOX_SUBJECT_MAX:
+        return {"error": "subject : 1 à %d caractères" % BOX_SUBJECT_MAX}, 400
+    if not body:
+        return {"error": "body requis"}, 400
+    if len(body.encode("utf-8")) > BOX_BODY_MAX:
+        return {"error": "message trop long (%d Ko max)" % (BOX_BODY_MAX // 1024)}, 413
+    memo_id = data.get("memo_id")
+    if memo_id is not None:
+        if not isinstance(memo_id, int) or isinstance(memo_id, bool):
+            return {"error": "memo_id invalide"}, 400
+        if not _api_memo_or_404(db, memo_id):
+            return {"error": "mémo introuvable"}, 404
+    cur = db.execute(
+        "INSERT INTO agent_messages (sender, recipient, subject, body, memo_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (sender, recipient, subject, body, memo_id, datetime.now(timezone.utc).isoformat()))
+    db.commit()
+    return _box_dict(db.execute(_BOX_SELECT + "WHERE b.id = ?", (cur.lastrowid,)).fetchone()), 201
+
+
+def _box_mark(db, ids):
+    """Marque lus, tout ou rien ; la première lecture fait foi. Faux si un id est inconnu."""
+    ids = list(dict.fromkeys(ids))
+    ph = ",".join("?" * len(ids))
+    if db.execute("SELECT COUNT(*) FROM agent_messages WHERE id IN (%s)" % ph, ids).fetchone()[0] != len(ids):
+        return False
+    db.execute("UPDATE agent_messages SET read_at = ? WHERE read_at IS NULL AND id IN (%s)" % ph,
+               [datetime.now(timezone.utc).isoformat()] + ids)
+    db.commit()
+    return True
+
+
+def _box_mark_one(db, msg_id):
+    if not _box_mark(db, [msg_id]):
+        return {"error": "message introuvable"}, 404
+    return _box_dict(db.execute(_BOX_SELECT + "WHERE b.id = ?", (msg_id,)).fetchone()), 200
+
+
+@app.route("/api/box", methods=["GET"])
+def box_list():
+    return jsonify(_box_list(get_db(), request.args))
+
+
+@app.route("/api/box", methods=["POST"])
+def box_post():
+    data = request.get_json(silent=True) or {}
+    payload, code = _box_post(get_db(), data, data.get("sender") or "fabien")
+    return jsonify(payload), code
+
+
+@app.route("/api/box/<int:msg_id>/read", methods=["POST"])
+def box_read(msg_id):
+    payload, code = _box_mark_one(get_db(), msg_id)
+    return jsonify(payload), code
 
 
 # ───────────────────────── gestion des jetons — OWNER, derrière Authelia (pas sous /api/v1) ─────────────────────────

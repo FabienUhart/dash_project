@@ -140,7 +140,8 @@ def test_reveal_deplie_defile_et_surligne(page, live_server, console_errors):
 
 def test_reveal_ne_defile_pas_si_deja_visible(page, live_server, console_errors):
     mine, loisir, achat = _arbre(live_server, remplissage=0)
-    _boot(page, live_server)
+    # fenêtre haute : la base est partagée, les dossiers laissés par d'autres fichiers allongent la sidebar
+    _boot(page, live_server, viewport={"width": 1280, "height": 1300})
     assert _dans_la_vue(page, achat)
     avant = page.evaluate("() => document.getElementById('sidebar').scrollTop")
     _ouvrir_dossier(page, achat)

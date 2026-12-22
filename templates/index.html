@@ -1843,6 +1843,32 @@ dialog::backdrop { background: rgba(6,9,12,0.62); backdrop-filter: blur(3px); }
 /* [V30.6.289] Pop-in modale ouverte = la page derrière ne défile plus (sa position est conservée).
    Sur <html> SEULEMENT : `overflow` sur <body> en ferait un conteneur de défilement et casserait les sticky. */
 html:has(dialog:modal) { overflow: hidden; }
+/* [CC-BOITE] image jointe insérée dans le contenu */
+.task-content img { max-width: 100%; height: auto; border-radius: 8px; }
+/* [CC-BOITE] boîte agents : tokens du système (invariant 9). */
+.cat-item.box-nav .count { background: var(--accent); color: #10141a; opacity: 1; border-radius: 999px; padding: 0 0.45rem; font-weight: 600; }
+.cat-item.box-nav .count[hidden] { display: none; }
+#box-dialog { padding: 0; overflow: hidden; }
+#box-dialog[open] { display: flex; flex-direction: column; height: min(86vh, 820px); }
+#box-dialog .box-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.7rem 1rem; border-bottom: 1px solid var(--border); }
+#box-dialog .box-head h3 { margin: 0; font-size: 1rem; flex: 1; }
+#box-dialog .box-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.8rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.box-msg { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); padding: 0.6rem 0.75rem; }
+.box-msg.box-new { border-left: 3px solid var(--accent); }
+.box-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.76rem; color: var(--muted); }
+.box-subject { font-weight: 600; margin: 0.2rem 0; overflow-wrap: anywhere; }
+.box-body { font-size: 0.88rem; line-height: 1.5; overflow-wrap: anywhere; }
+.box-body > * { margin: 0 0 0.45rem; }
+.box-body h4 { font-size: 0.95rem; }
+.box-body ul, .box-body ol { padding-left: 1.3rem; }
+.box-body a { color: var(--accent); }
+.box-body code, .box-body pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; background: var(--panel); border-radius: 5px; padding: 0.05rem 0.3rem; }
+.box-body pre { padding: 0.5rem 0.6rem; overflow-x: auto; border: 1px solid var(--border); }
+.box-body blockquote { border-left: 3px solid var(--border); padding-left: 0.6rem; color: var(--muted); }
+.box-acts { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+#box-dialog .box-form { flex: 0 0 auto; display: grid; grid-template-columns: minmax(8.5rem, 1fr) minmax(0, 3fr); gap: 0.4rem; padding: 0.7rem 1rem; border-top: 1px solid var(--border); }
+#box-dialog .box-form textarea { grid-column: 1 / -1; min-height: 64px; resize: vertical; }
+#box-dialog .box-form .box-send { grid-column: 1 / -1; justify-self: end; }
 /* [MAP-CLOSE-UX] En-tête carte : titre + ✕ collés en haut du dialog (sticky), fond
    opaque pour masquer le contenu qui défile dessous. Desktop : ✕ visible aussi. */
 .map-head { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.55rem;
@@ -3895,6 +3921,7 @@ function navShortcutDefs() {
     { emoji: '🌳', label: 'Plan', count: null, go: () => { state.view = 'tree'; } },
     { emoji: '📆', label: 'Agenda', count: null,
       go: () => { agendaFilterProj = null; agendaYM = null; agendaSelDay = null; state.view = 'agenda'; } },
+    { emoji: '📬', label: 'Boîte agents', count: state.boxUnread || null, go: openAgentBox },   // [CC-BOITE]
     { emoji: '🗑', label: 'Corbeille', count: (state.trash || []).length,
       go: () => { state.view = 'trash'; } },
   ];
@@ -4252,6 +4279,8 @@ function renderSidebar() {
     filesItem.appendChild(emojiIcon('📁'));
     filesItem.appendChild(el('span', { class: 'cat-label', text: 'Fichiers' }));
     nav.appendChild(filesItem);
+    const boxItem = boxNavItem();   // [CC-BOITE] repli ; déplacée sous « Idées » si le dossier est affiché
+    nav.appendChild(boxItem);
 
     const inboxItem = mkProjItem('inbox', emojiIcon('📥'), 'Inbox', inboxCount, null);
     // [SIDEBAR-TREE] colonne chevron réservée (vide) pour aligner l'icône sur les projets.
@@ -4344,7 +4373,11 @@ function renderSidebar() {
         wrap.appendChild(kw);
       }
     };
-    if (dOpen) orderedRootProjects().forEach(p => renderProjTree(p, nav));
+    let boxPlaced = false;
+    if (dOpen) orderedRootProjects().forEach(p => {
+      renderProjTree(p, nav);
+      if (!boxPlaced && isIdeesRoot(p)) { nav.appendChild(boxItem); boxPlaced = true; }
+    });
   }
 
   // ===== Section ÉTIQUETTES [TAG-NAV] — owner-only. Sources : tags des liens (v7) + projets (v8).
@@ -4406,6 +4439,135 @@ function railDecorate(nav) {
     const dot = item.querySelector('.cat-dot');
     if (dot && name) dot.textContent = (Array.from(name)[0] || '').toUpperCase();
   });
+}
+
+/* ------------------------------------------------ [CC-BOITE] boîte de messages entre agents
+   Cowork, Claude Code et Fabien s'écrivent ici. Markdown SIMPLE construit en nœuds DOM : le texte
+   d'un agent n'est jamais interprété comme du HTML. Pas de suppression (historique). */
+function mdInline(parent, text) {
+  const re = /`([^`]+)`|\*\*(.+?)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"]+)/g;
+  let last = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (m[1]) parent.appendChild(el('code', { text: m[1] }));
+    else if (m[2]) mdInline(parent.appendChild(el('strong')), m[2]);
+    else if (m[3]) mdInline(parent.appendChild(el('em')), m[3]);
+    else parent.appendChild(el('a', { text: m[4] || m[6], attrs: { href: m[5] || m[6], target: '_blank', rel: 'noopener noreferrer' } }));
+    last = m.index + m[0].length;
+  }
+  parent.appendChild(document.createTextNode(text.slice(last)));
+}
+function mdNode(text) {
+  const root = el('div', { class: 'box-body' });
+  let cur = null, kind = '';          // bloc ouvert : 'p' | 'ul' | 'ol' | 'blockquote'
+  const block = (k) => { if (kind !== k) { cur = root.appendChild(el(k)); kind = k; return true; } return false; };
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    let m;
+    if (/^\s*```/.test(l)) {
+      const code = [];
+      while (++i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i]);
+      root.appendChild(el('pre', { text: code.join('\n') })); kind = '';
+    } else if (!l.trim()) kind = '';
+    else if ((m = l.match(/^#+\s+(.*)/))) { mdInline(root.appendChild(el('h4')), m[1]); kind = ''; }
+    else if ((m = l.match(/^\s*[-*]\s+(.*)/))) { block('ul'); mdInline(cur.appendChild(el('li')), m[1]); }
+    else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { block('ol'); mdInline(cur.appendChild(el('li')), m[1]); }
+    else {
+      m = l.match(/^>\s?(.*)/);
+      if (!block(m ? 'blockquote' : 'p')) cur.appendChild(el('br'));
+      mdInline(cur, m ? m[1] : l);
+    }
+  }
+  return root;
+}
+function paintBoxBadge() {
+  const n = state.boxUnread || 0;
+  document.querySelectorAll('.box-nav .count').forEach(c => { c.textContent = String(n); c.hidden = !n; });
+}
+function boxNavItem() {
+  const item = el('div', { class: 'cat-item sub box-nav', attrs: { title: 'Messages entre Cowork, Claude Code et toi' },
+    on: { click: openAgentBox } });
+  item.appendChild(el('span', { class: 'sb-proj-chev' }));
+  item.appendChild(emojiIcon('📬'));
+  item.appendChild(el('span', { class: 'cat-label', text: 'Boîte agents' }));
+  const n = state.boxUnread || 0;
+  const c = el('span', { class: 'count', text: String(n) });
+  c.hidden = !n;
+  item.appendChild(c);
+  return item;
+}
+// Dossier racine « Idées » (ou IDEE, 💡 Idée…) : la boîte se range juste dessous.
+function isIdeesRoot(p) { return /^idees?$/.test(searchFold(p.name).replace(/[^a-z]/g, '')); }
+
+async function loadAgentBox(toEnd) {
+  const list = document.querySelector('#box-dialog .box-list');
+  let data;
+  try { data = await api('/api/box'); }
+  catch (e) { list.textContent = 'Impossible de charger les messages.'; return; }
+  state.boxUnread = data.unread;
+  paintBoxBadge();
+  const top = list.scrollTop;
+  list.innerHTML = '';
+  if (!data.items.length) list.appendChild(el('div', { text: 'Aucun message pour l’instant.', attrs: { style: 'color:var(--muted)' } }));
+  data.items.forEach(m => {
+    const row = el('div', { class: 'box-msg' + (m.read_at ? '' : ' box-new') });
+    const meta = el('div', { class: 'box-meta' });
+    meta.appendChild(el('span', { class: 'badge', text: m.sender + ' → ' + m.recipient }));
+    meta.appendChild(el('span', { text: new Date(m.created_at).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }));
+    row.appendChild(meta);
+    row.appendChild(el('div', { class: 'box-subject', text: m.subject }));
+    row.appendChild(mdNode(m.body));
+    const acts = el('div', { class: 'box-acts' });
+    const memo = m.memo_id && state.memos.find(x => x.id === m.memo_id);
+    if (memo) acts.appendChild(lucioleize(el('button', { class: 'box-memo', text: '📌 ' + (memo.title || 'Mémo n° ' + memo.id), attrs: { type: 'button' },
+      on: { click: () => { document.getElementById('box-dialog').close(); openMemoRead(memo); } } }), 'luc-neutral'));
+    if (!m.read_at) {
+      const b = el('button', { text: 'Marquer lu', attrs: { type: 'button' } });
+      b.addEventListener('click', () => withBusy(b, async () => {
+        try { await api('/api/box/' + m.id + '/read', { method: 'POST' }); await loadAgentBox(); }
+        catch (e) { await notify(e.message, { error: true }); }
+      }));
+      acts.appendChild(lucioleize(b, 'luc-neutral'));
+    }
+    if (acts.children.length) row.appendChild(acts);
+    list.appendChild(row);
+  });
+  list.scrollTop = toEnd ? list.scrollHeight : top;
+}
+function openAgentBox() {
+  let dlg = document.getElementById('box-dialog');
+  if (!dlg) {
+    dlg = el('dialog', { class: 'dlg-wide', attrs: { id: 'box-dialog', 'aria-label': 'Boîte agents' } });
+    const head = el('div', { class: 'box-head' });
+    head.appendChild(el('h3', { text: '📬 Boîte agents' }));
+    const x = ivIconBtn('button', 'x', 'Fermer');
+    x.addEventListener('click', () => dlg.close());
+    head.appendChild(x);
+    dlg.appendChild(head);
+    dlg.appendChild(el('div', { class: 'box-list' }));
+    const form = el('div', { class: 'box-form' });
+    const to = el('input', { attrs: { id: 'box-to', type: 'text', maxlength: '32', placeholder: 'Destinataire', 'aria-label': 'Destinataire', list: 'box-names' } });
+    const names = el('datalist', { attrs: { id: 'box-names' } });
+    ['cc', 'cowork'].forEach(n => names.appendChild(el('option', { attrs: { value: n } })));   // suggestions, saisie libre
+    const subject = el('input', { attrs: { id: 'box-subject', type: 'text', maxlength: '200', placeholder: 'Sujet', 'aria-label': 'Sujet' } });
+    const text = el('textarea', { attrs: { id: 'box-text', placeholder: 'Message (markdown simple)', 'aria-label': 'Message' } });
+    const send = el('button', { class: 'box-send', text: 'Envoyer', attrs: { type: 'button' } });
+    send.addEventListener('click', () => withBusy(send, async () => {
+      const vide = [to, subject, text].find(f => !f.value.trim());
+      if (vide) { vide.focus(); return; }
+      try {
+        await api('/api/box', { method: 'POST', body: JSON.stringify({ recipient: to.value, subject: subject.value, body: text.value }) });
+        subject.value = ''; text.value = '';
+        await loadAgentBox(true);
+      } catch (e) { await notify(e.message, { error: true }); }
+    }));
+    form.append(to, names, subject, text, lucioleize(send, 'luc-primary'));
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+  }
+  if (!dlg.open) dlg.showModal();
+  loadAgentBox(true);
 }
 
 /* ------------------------------------------------ [AGENDA] vue calendrier mensuelle
@@ -6153,6 +6315,13 @@ async function refreshActivityBadge() {
     state.notifUnread = n;
     badge.textContent = String(n);
     badge.style.display = n > 0 ? 'block' : 'none';
+    // [CC-BOITE] nouveau message (ou lu ailleurs) : le badge suit, le panneau ouvert aussi.
+    if (a.box_unread != null && a.box_unread !== state.boxUnread) {
+      state.boxUnread = a.box_unread;
+      paintBoxBadge();
+      const bx = document.getElementById('box-dialog');
+      if (bx && bx.open) loadAgentBox();
+    }
     // [SHARES-BADGE] rafraîchir le compteur « N · M » de la sidebar (ajout/retrait
     // d'invité ou de dossier partagé, ou poll auto) sans re-rendre toute la sidebar.
     try {

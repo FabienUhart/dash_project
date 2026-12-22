@@ -10,7 +10,7 @@ Ce que ces tests PROTÈGENT :
 1. `/mcp/` sans jeton (ni dans l'URL ni en Bearer) → 401 avant tout ;
 2. un jeton RÉVOQUÉ dans l'URL → l'outil répond l'erreur « jeton invalide ou révoqué » (c'est l'API qui
    tranche, le MCP ne valide rien) ;
-3. `tools/list` = les 21 outils du brief + `get_notifications` ([NOTIF-CENTER]), chacun avec une description française non vide ;
+3. `tools/list` = les 21 outils du brief + `get_notifications` ([NOTIF-CENTER]) + 6 ([CC-BOITE]), chacun avec une description française non vide ;
 4. `get_counts` rend exactement `/counts` ;
 5. `create_memo` écrit en base avec la `source` du jeton et laisse une ligne d'audit API ;
 6. `delete_memo` = CORBEILLE (jamais une purge), `get_memo` ensuite → erreur « introuvable ou en corbeille » ;
@@ -112,6 +112,7 @@ TOOLS = {
     "get_tree", "list_memos", "get_memo", "search_memos", "get_counts", "get_plan", "whoami", "get_context", "get_notifications",
     "create_memo", "update_memo", "append_to_memo", "move_memo", "complete_memo", "reopen_memo", "add_subtask",
     "toggle_subtask", "add_url", "add_comment", "delete_memo", "restore_memo", "create_folder",
+    "box_post", "box_read", "box_list", "attach_file", "attach_from_url", "list_attachments",   # [CC-BOITE]
 }
 
 
@@ -148,13 +149,13 @@ async def test_jeton_revoque_erreur_lisible(client, mcp_app):
 
 
 @pytest.mark.anyio
-async def test_tools_list_21_outils_decrits(client, mcp_app):
+async def test_tools_list_28_outils_decrits(client, mcp_app):
     t = _mk_token(client)
     async with _Session(mcp_app, "http://mcp.test/mcp/%s/" % t["token"]) as s:
         tools = (await s.list_tools()).tools
     names = {x.name for x in tools}
     assert names == TOOLS, names ^ TOOLS
-    assert len(tools) == 22   # [NOTIF-CENTER] + get_notifications
+    assert len(tools) == 28   # [NOTIF-CENTER] + get_notifications, [CC-BOITE] + 6
     for x in tools:
         assert x.description and len(x.description.strip()) > 15, x.name
         assert "é" in x.description or "è" in x.description or " le " in x.description or " un " in x.description or " la " in x.description, \
@@ -342,3 +343,76 @@ def test_le_mcp_n_appelle_que_api_v1_et_flask_n_a_pas_de_route_mcp(app_module):
         srv._api_path("/api/tokens")
     assert srv._api_path("/memos/1") == "/api/v1/memos/1"
     assert not [r.rule for r in app_module.app.url_map.iter_rules() if r.rule.startswith("/mcp")]
+
+
+# ------------------------------------------------------------------ [CC-BOITE] les six outils
+
+
+def _url(t):
+    return "http://mcp.test/mcp/%s/" % t["token"]
+
+
+@pytest.mark.anyio
+async def test_boite_poster_lire_lister(client, mcp_app):
+    cowork, cc = _mk_token(client), _mk_token(client, source="claude-code", name="CC")
+    mid = client.post("/api/memos", json={"title": "Lot"}).get_json()["id"]
+    async with _Session(mcp_app, _url(cowork)) as s:
+        for i in (1, 2):
+            r = await s.call_tool("box_post", {"recipient": "cc", "subject": "Brief %d" % i, "body": "**fais**", "memo_id": mid})
+            assert not r.isError, _text(r)
+        assert _json(r)["sender"] == "cowork" and _json(r)["memo_id"] == mid
+        assert (await s.call_tool("box_post", {"recipient": "cc", "subject": "x", "body": "é" * 200_000})).isError
+
+
+@pytest.mark.anyio
+async def test_boite_lecture_marque_et_filtre(client, mcp_app):
+    for sujet, dest in (("a", "cc"), ("b", "cc"), ("c", "cowork")):
+        client.post("/api/box", json={"recipient": dest, "subject": sujet, "body": "x"})
+    cc = _mk_token(client, source="claude-code", name="CC")
+    async with _Session(mcp_app, _url(cc)) as s:
+        tools = {x.name: x.inputSchema for x in (await s.list_tools()).tools}
+        assert set(tools["box_list"]["properties"]) == {"from", "to", "limit"}
+        assert set(tools["box_read"]["properties"]) == {"recipient", "unread_only", "mark_read"}
+        assert set(tools["attach_file"]["properties"]) == {"memo_id", "filename", "content_base64", "mime", "inline"}
+        assert set(tools["attach_from_url"]["properties"]) == {"memo_id", "url", "filename", "inline"}
+        lu = _json(await s.call_tool("box_read", {"recipient": "cc", "mark_read": False}))
+        assert [m["subject"] for m in lu["items"]] == ["a", "b"] and lu["unread"] == 2
+        lu = _json(await s.call_tool("box_read", {"recipient": "cc"}))
+        assert [m["subject"] for m in lu["items"]] == ["a", "b"] and lu["unread"] == 0
+        assert _json(await s.call_tool("box_read", {"recipient": "cc"}))["items"] == []
+        assert len(_json(await s.call_tool("box_read", {"recipient": "cc", "unread_only": False}))["items"]) == 2
+        tout = _json(await s.call_tool("box_list", {"from": "fabien", "limit": 2}))
+        assert [m["subject"] for m in tout["items"]] == ["b", "c"]
+        assert _json(await s.call_tool("box_list", {"from": "personne"}))["items"] == []
+        assert [m["subject"] for m in _json(await s.call_tool("box_list", {"to": "cowork"}))["items"]] == ["c"]
+
+
+@pytest.mark.anyio
+async def test_boite_jeton_lecture_seule_lit_sans_marquer(client, mcp_app):
+    client.post("/api/box", json={"recipient": "cc", "subject": "a", "body": "x"})
+    t = _mk_token(client, scopes="read")
+    async with _Session(mcp_app, _url(t)) as s:
+        r = await s.call_tool("box_read", {"recipient": "cc"})
+        assert not r.isError and len(_json(r)["items"]) == 1 and "lecture seule" in _json(r)["note"]
+    assert client.get("/api/box").get_json()["unread"] == 1
+
+
+@pytest.mark.anyio
+async def test_joindre_lister_et_plafond(client, mcp_app, app_module, monkeypatch):
+    import base64
+    mid = client.post("/api/memos", json={"title": "Porteur"}).get_json()["id"]
+    b64 = lambda n: base64.b64encode(b"x" * n).decode()
+    async with _Session(mcp_app, _url(_mk_token(client))) as s:
+        r = await s.call_tool("attach_file", {"memo_id": mid, "filename": "gros.bin", "content_base64": b64(5 * 1024 * 1024)})
+        assert not r.isError, _text(r)      # au-delà des 4 Mo par défaut du SDK
+        r = await s.call_tool("attach_file", {"memo_id": mid, "filename": "trop.bin", "content_base64": b64(15 * 1024 * 1024 + 1)})
+        assert r.isError and "15 Mo" in _text(r)
+        r = await s.call_tool("attach_from_url", {"memo_id": mid, "url": "http://127.0.0.1/x"})
+        assert r.isError and "http" in _text(r)
+        monkeypatch.setattr(app_module, "_attach_fetch", lambda url: ({"url": url, "ctype": "text/plain", "body": b"ok"}, None, None))
+        r = await s.call_tool("attach_from_url", {"memo_id": mid, "url": "https://a.test/n.txt", "filename": "n2.txt"})
+        assert _json(r)["orig_name"] == "n2.txt"
+        liste = _json(await s.call_tool("list_attachments", {"memo_id": mid}))
+        assert [a["orig_name"] for a in liste["items"]] == ["gros.bin", "n2.txt"]
+        r = await s.call_tool("list_attachments", {"memo_id": 9999})
+        assert r.isError and "introuvable" in _text(r)

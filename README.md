@@ -131,6 +131,7 @@ Les URLs sans scheme sont préfixées automatiquement en `http://` au save. La m
 | DELETE  | `/api/comments/<id>`       | Supprime un commentaire (propriétaire)         |
 | GET     | `/api/qr?data=<url>`       | QR code du texte/URL, en SVG                   |
 | GET     | `/api/notifications?level=me\|activity&cursor&limit` | **[NOTIF-CENTER]** Centre de notifications du propriétaire : `{items, next_cursor, unread_me}` ; `me` = ce qu'on m'adresse (compte dans la cloche), `activity` = ce que les invités et l'API ont fait |
+| GET / POST | `/api/box?to&from&unread=1` · POST `/api/box/<id>/read` | **[CC-BOITE]** Boîte agents (`{items, unread}`, le plus récent en dernier) ; poster `{recipient, subject, body, memo_id?, sender?}` |
 | POST    | `/api/notifications/read`  | **[NOTIF-CENTER]** `{ids:[…]}`, `{level, all:true}` ou `{memo_id}` → `{unread_me}` |
 | GET / POST | `/share/<token>/notifications` · `…/read` | **[NOTIF-CENTER]** Même chose pour un invité approuvé, scopé à SON partage (destinataire déduit du jeton, double filtre `share_id`) ; hub : `/share/hub/<token>/notifications` agrège ses partages |
 | GET / POST | `/api/v1/notifications` · `…/read` | **[NOTIF-CENTER]** Idem pour l'API v1 (jeton `read` / `write`) ; outil MCP `get_notifications` |
@@ -186,6 +187,8 @@ curl -H "Authorization: Bearer dash_…" https://dash…/api/v1/me
 | POST | `/api/v1/memos/<id>/append` · `/move` · `/done` · `/undone` · `/restore` | write | Ajouter à la fin · déplacer (`folder_id`, null = Inbox) · terminer · rouvrir · sortir de la corbeille |
 | POST / PATCH | `/api/v1/memos/<id>/subtasks` · `/subtasks/<n>` | write | Ajouter · modifier (`done`, `content`) |
 | POST / DELETE | `/api/v1/memos/<id>/urls` · `/urls/<url_id>` | write | Réutilise [MEMO-URLS] (400 / 409) |
+| GET / POST | `/api/v1/memos/<id>/attachments` · POST `…/from-url` | read / write | **[CC-BOITE]** Lister · joindre en base64 (`{filename, content_base64, mime?, inline?}`) ou par URL (`{url, filename?, inline?}`), 15 Mo max |
+| GET / POST | `/api/v1/box?to&from&unread=1&limit≤50` · POST `/box/<id>/read` · `/box/read` (`{ids}`) | read / write | **[CC-BOITE]** Boîte agents ; expéditeur déduit du jeton |
 | POST | `/api/v1/memos/<id>/comments` | write | Commentaire au nom du propriétaire |
 | DELETE | `/api/v1/memos/<id>` | write | **Corbeille** (jamais de purge) |
 | POST / PATCH | `/api/v1/folders` · `/folders/<id>` | write | Créer · renommer/déplacer (409 si le nom est pris chez le parent) |
